@@ -8,9 +8,10 @@ import {
 } from "./_oauth.js";
 
 test("Blob credential detection supports deployed OIDC and local static token", () => {
+  assert.equal(hasBlobCredentials({ VERCEL_ENV: "production", BLOB_STORE_ID: "store_abc", VERCEL_OIDC_TOKEN: "oidc" }), true);
+  assert.equal(hasBlobCredentials({ VERCEL_ENV: "preview", BLOB_STORE_ID: "store_abc", VERCEL_OIDC_TOKEN: "oidc" }), true);
   assert.equal(hasBlobCredentials({ VERCEL_ENV: "production", BLOB_STORE_ID: "store_abc" }), true);
-  assert.equal(hasBlobCredentials({ VERCEL_ENV: "preview", BLOB_STORE_ID: "store_abc" }), true);
-  assert.equal(hasBlobCredentials({ VERCEL_ENV: "production", BLOB_STORE_ID: "" }), false);
+  assert.equal(hasBlobCredentials({ VERCEL_ENV: "production", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_abc" }), true);
   assert.equal(hasBlobCredentials({ VERCEL_ENV: "development", BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_abc" }), true);
   assert.equal(hasBlobCredentials({ VERCEL_ENV: "development", VERCEL_OIDC_TOKEN: "oidc", BLOB_STORE_ID: "store_abc" }), true);
   assert.equal(hasBlobCredentials({ VERCEL_ENV: "development" }), false);
@@ -31,7 +32,7 @@ test("encryption key validation accepts canonical 32-byte Base64 only", () => {
   else process.env.TOKEN_ENCRYPTION_KEY = previousKey;
 });
 
-test("configuration status reports production store ID without requiring process.env OIDC token", t => {
+test("configuration status accepts a connected production store for runtime OIDC verification", t => {
   const previous = { ...process.env };
   process.env.VERCEL_ENV = "production";
   process.env.BLOB_STORE_ID = "store_abc";
@@ -45,6 +46,6 @@ test("configuration status reports production store ID without requiring process
   const status = configStatus();
   assert.equal(status.storageConfigured, true);
   assert.equal(status.blobStoreIdConfigured, true);
-  assert.equal(status.blobOidcConfigured, true);
+  assert.equal(status.blobOidcConfigured, false);
   assert.equal(status.encryptionKeyValid, true);
 });

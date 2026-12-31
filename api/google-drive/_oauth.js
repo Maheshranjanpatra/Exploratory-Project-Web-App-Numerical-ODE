@@ -29,10 +29,9 @@ export function oauthConfig() {
 }
 
 export function hasBlobCredentials(env = process.env) {
-  const deployedEnvironment = env.VERCEL_ENV === "production" || env.VERCEL_ENV === "preview";
-  if (deployedEnvironment) return Boolean(env.BLOB_STORE_ID);
   return Boolean(env.BLOB_READ_WRITE_TOKEN) ||
-    Boolean(env.VERCEL_OIDC_TOKEN && env.BLOB_STORE_ID);
+    Boolean(env.VERCEL_OIDC_TOKEN && env.BLOB_STORE_ID) ||
+    Boolean(env.BLOB_STORE_ID);
 }
 
 export function isValidEncryptionKey(value) {
@@ -53,14 +52,13 @@ export function configStatus() {
   const blobCredentialsConfigured = hasBlobCredentials();
   const encryptionKeyConfigured = Boolean(config.encryptionKey);
   const encryptionKeyValid = isValidEncryptionKey(config.encryptionKey);
-  const deployedEnvironment = process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
   return {
     oauthConfigured: Boolean(config.clientId && config.clientSecret && config.redirectUri && config.stateSecret),
     storageConfigured: Boolean(encryptionKeyValid && blobCredentialsConfigured),
     encryptionKeyConfigured,
     encryptionKeyValid,
     blobStoreIdConfigured: Boolean(process.env.BLOB_STORE_ID),
-    blobOidcConfigured: deployedEnvironment ? Boolean(process.env.BLOB_STORE_ID) : Boolean(process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
+    blobOidcConfigured: Boolean(process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
     blobStaticTokenConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
     missing: [
       !config.clientId && "GOOGLE_CLIENT_ID",
@@ -69,18 +67,14 @@ export function configStatus() {
       !config.stateSecret && "OAUTH_STATE_SECRET",
       !encryptionKeyConfigured && "TOKEN_ENCRYPTION_KEY",
       encryptionKeyConfigured && !encryptionKeyValid && "TOKEN_ENCRYPTION_KEY (must be Base64 for exactly 32 bytes)",
-      !blobCredentialsConfigured && (process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview"
-        ? "Connect a private Vercel Blob store to this project and environment"
-        : "Set BLOB_READ_WRITE_TOKEN locally, or use VERCEL_OIDC_TOKEN plus BLOB_STORE_ID")
+      !blobCredentialsConfigured && "Set BLOB_READ_WRITE_TOKEN, or connect a Blob store with Vercel OIDC"
     ].filter(Boolean)
   };
 }
 
 function ensureBlobCredentials() {
   if (!hasBlobCredentials()) {
-    throw new Error(process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview"
-      ? "Vercel Blob is not connected to this Vercel project. Connect a private Blob store for this environment."
-      : "Vercel Blob credentials are missing. Set a local BLOB_READ_WRITE_TOKEN for the private Blob store.");
+    throw new Error("Vercel Blob credentials are missing. Set BLOB_READ_WRITE_TOKEN, or connect a Blob store with Vercel OIDC.");
   }
 }
 

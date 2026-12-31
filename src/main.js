@@ -1663,7 +1663,15 @@ async function start() {
     try {
       googleDriveStatus = await getGoogleDriveStatus(state.sync.accountEmail);
     } catch (error) {
-      googleDriveStatus = { oauthConfigured: false, storageConfigured: false, connected: false, error: error.message };
+      googleDriveStatus = {
+        oauthConfigured: error.oauthConfigured ?? false,
+        storageConfigured: error.storageConfigured ?? false,
+        storageReady: error.storageReady ?? false,
+        storageError: error.storageError || error.message,
+        missing: error.missing || [],
+        connected: false,
+        error: error.message
+      };
     }
   }
   if (state.sync?.connected && navigator.onLine) {
