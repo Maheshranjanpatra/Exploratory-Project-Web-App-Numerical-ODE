@@ -1,9 +1,8 @@
 import { ROADMAP, TASKS } from "./data/roadmap.js";
 import { calculateSchedule } from "./services/schedule.js";
 import {
-  isGoogleDriveConfigured, authorizeGoogleDrive, revokeGoogleDriveAccess,
-  ensureValidToken, ensureDedicatedFolder, getGoogleAccount, findSyncFile,
-  downloadSyncFile, uploadSyncFile, isAuthorized
+  connectGoogleDrive, disconnectGoogleDrive, getGoogleDriveStatus,
+  ensureDedicatedFolder, findSyncFile, downloadSyncFile, uploadSyncFile
 } from "./services/google-drive.js";
 import {
   normalizeSyncState, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
@@ -63,6 +62,9 @@ const navItems = [
   ["dashboard", "Dashboard"], ["milestones", "Milestones"], ["tasks", "Tasks"],
   ["resources", "Resources"], ["reports", "Reports"]
 ];
+const bottomNavItems = [
+  ["dashboard", "Dashboard"], ["resources", "Resources"], ["tasks", "Tasks"], ["diary", "Diary"]
+];
 const defaults = {
   version: 1,
   revision: 0,
@@ -120,6 +122,7 @@ let pageTransitionTimer;
 let completionCelebration = null;
 let syncTimer;
 let syncRunning = false;
+let googleDriveStatus = null;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -146,6 +149,11 @@ async function loadState() {
     };
   }
   normalizeSyncState(state);
+  if (!["#3157D5","#6557C8","#239E9A","#D94B55"].includes(state.settings.accent.toUpperCase())) {
+    state.settings.accent = defaults.settings.accent;
+  } else {
+    state.settings.accent = state.settings.accent.toUpperCase();
+  }
   if (!state.sync.deviceId) {
     state.sync.deviceId = crypto.randomUUID();
   }
@@ -172,9 +180,9 @@ async function persist({ touch = true } = {}) {
 }
 
 function scheduleAutoSync() {
-  if (!state.sync?.connected || !navigator.onLine || !isAuthorized()) return;
+  if (!state.sync?.connected || !navigator.onLine) return;
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => syncNow({ source: "automatic" }), 3500);
+  syncTimer = setTimeout(() => syncNow({ source: "automatic" }), 30 * 60 * 1000);
 }
 
 async function syncNow({ source = "manual" } = {}) {
@@ -191,20 +199,19 @@ async function syncNow({ source = "manual" } = {}) {
       persist({ touch: false });
       return { queued: true };
     }
-    await ensureValidToken();
     const folder = state.sync.folderId
       ? { id: state.sync.folderId, name: state.sync.folderName || "Research Tracker", webViewLink: state.sync.folderUrl }
-      : await ensureDedicatedFolder();
+      : await ensureDedicatedFolder(state.sync.accountEmail);
     state.sync.folderId = folder.id;
     state.sync.folderName = folder.name || "Research Tracker";
     state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
     state.sync.connected = true;
 
-    const remoteFile = state.sync.fileId ? await findSyncFile(folder.id) : await findSyncFile(folder.id);
+    const remoteFile = await findSyncFile(state.sync.accountEmail, folder.id);
     let remoteEnvelope = null;
     if (remoteFile) {
       state.sync.fileId = remoteFile.id;
-      remoteEnvelope = await downloadSyncFile(remoteFile);
+      remoteEnvelope = await downloadSyncFile(state.sync.accountEmail, remoteFile);
     }
 
     if (remoteEnvelope?.format === "my-project-sync" && remoteEnvelope.state) {
@@ -221,7 +228,7 @@ async function syncNow({ source = "manual" } = {}) {
     }
 
     const envelope = buildSyncEnvelope(state, state.sync.deviceId);
-    const uploaded = await uploadSyncFile(folder.id, envelope, remoteFile);
+    const uploaded = await uploadSyncFile(state.sync.accountEmail, folder.id, envelope, remoteFile);
     state.sync.fileId = uploaded.id;
     state.sync.lastSuccessfulSync = new Date().toISOString();
     state.sync.lastError = null;
@@ -244,42 +251,31 @@ async function syncNow({ source = "manual" } = {}) {
   }
 }
 
-async function connectGoogleDrive() {
+async function beginGoogleDriveConnection() {
   try {
-    await authorizeGoogleDrive({ prompt: "" });
-    const account = await getGoogleAccount();
-    const folder = await ensureDedicatedFolder();
-    state.sync.connected = true;
-    state.sync.accountEmail = account.email;
-    state.sync.accountName = account.name;
-    state.sync.folderId = folder.id;
-    state.sync.folderName = folder.name || "Research Tracker";
-    state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
-    state.sync.lastError = null;
-    persist({ touch: false });
-    toast(`Google Drive connected to ${account.email || "your account"}.`);
-    await syncNow({ source: "connection" });
+    connectGoogleDrive(state.sync.accountEmail || "");
   } catch (error) {
-    state.sync.connected = false;
-    state.sync.lastError = error.message;
-    persist({ touch: false });
     toast(error.message, "error");
   }
 }
 
-function disconnectGoogleDrive() {
-  revokeGoogleDriveAccess();
-  state.sync.connected = false;
-  state.sync.accountEmail = null;
-  state.sync.accountName = null;
-  state.sync.folderId = null;
-  state.sync.folderName = null;
-  state.sync.folderUrl = null;
-  state.sync.fileId = null;
-  state.sync.queued = false;
-  state.sync.lastError = null;
-  persist({ touch: false });
-  toast("Google Drive disconnected. Local research data was kept.");
+async function removeGoogleDriveConnection() {
+  try {
+    await disconnectGoogleDrive(state.sync.accountEmail);
+    state.sync.connected = false;
+    state.sync.accountEmail = null;
+    state.sync.accountName = null;
+    state.sync.folderId = null;
+    state.sync.folderName = null;
+    state.sync.folderUrl = null;
+    state.sync.fileId = null;
+    state.sync.queued = false;
+    state.sync.lastError = null;
+    persist({ touch: false });
+    toast("Google Drive disconnected. Local research data was kept.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 const icon = (name, className = "") =>
@@ -396,6 +392,16 @@ const focusField = (formId, name) => () =>
 function applyTheme() {
   document.documentElement.dataset.theme = state.settings.theme;
   document.documentElement.style.setProperty("--accent", state.settings.accent);
+  const accentInk = state.settings.theme === "dark"
+    ? `color-mix(in oklch, ${state.settings.accent} 66%, white)`
+    : ({
+        "#3157D5": "#2343B5",
+        "#6557C8": "#4F43A6",
+        "#239E9A": "#147D79",
+        "#D94B55": "#B72E3A"
+      }[state.settings.accent] || state.settings.accent);
+  document.documentElement.style.setProperty("--accent-ink", accentInk);
+  document.documentElement.style.setProperty("--accent-icon", accentInk);
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content",
     state.settings.theme === "dark" ? "#0F1523" : "#F7F8FC");
 }
@@ -418,8 +424,14 @@ function shell() {
       <header class="topbar"><button class="icon-button mobile-menu" data-action="open-drawer" aria-label="Open menu">${icon("menu")}</button><button class="icon-button sidebar-toggle" data-action="toggle-sidebar" aria-label="${state.settings.sidebarCollapsed ? "Expand" : "Collapse"} sidebar" title="${state.settings.sidebarCollapsed ? "Expand" : "Collapse"} sidebar">${icon(state.settings.sidebarCollapsed ? "expand" : "collapse")}</button><div class="breadcrumbs">My Project <span>/</span> <b>${activePage}</b></div><div class="top-actions"><span class="connection"><i class="status-dot ${navigator.onLine ? "" : "offline"}"></i>${navigator.onLine ? "Offline-ready" : "Offline"}</span><button class="icon-button theme-toggle" data-action="theme" aria-label="Switch to ${state.settings.theme === "dark" ? "light" : "dark"} mode">${icon(state.settings.theme === "dark" ? "sun" : "moon")}</button></div></header>
       <section class="page-content" data-section="${page}">${renderDeadlineBanner()}${renderPage()}</section>
     </main>
+    ${renderBottomNav()}
     ${renderCompletionDialog()}
   </div>`;
+}
+
+function renderBottomNav() {
+  const activeIndex = bottomNavItems.findIndex(([id]) => id === page);
+  return `<nav class="bottom-nav" aria-label="Primary mobile navigation" style="--active-index:${activeIndex};--liquid-x:${Math.max(0, activeIndex) * 100}%">${bottomNavItems.map(([id, label]) => `<button class="bottom-nav-item ${page === id ? "active" : ""}" data-page="${id}" aria-label="${label}" ${page === id ? 'aria-current="page"' : ""}>${icon(id)}<span class="bottom-nav-label">${label}</span></button>`).join("")}<span class="bottom-nav-liquid" aria-hidden="true"></span></nav>`;
 }
 
 function pageHeader(title, subtitle, action = "") {
@@ -644,18 +656,19 @@ function renderManualTime() {
 function renderSettings() {
   const s = state.settings;
   const sync = normalizeSyncState(state).sync;
-  const driveConfigured = isGoogleDriveConfigured();
-  const driveStatus = sync.connected ? "Connected" : driveConfigured ? "Not connected" : "Not configured";
+  const driveConfigured = googleDriveStatus?.oauthConfigured ?? true;
+  const storageConfigured = googleDriveStatus?.storageConfigured ?? true;
+  const driveStatus = !driveConfigured ? "OAuth not configured" : !storageConfigured ? "Secure storage missing" : sync.connected ? "Connected" : "Not connected";
   const syncStatus = sync.syncing ? "Synchronizing..." : sync.lastSuccessfulSync ? `Last sync ${timestampLabel(sync.lastSuccessfulSync)}` : "No successful sync";
   const folderMarkup = sync.folderId
     ? `<a class="integration-folder" href="${esc(sync.folderUrl)}" target="_blank" rel="noopener noreferrer">${esc(sync.folderName || "Research Tracker")} ${icon("arrow")}</a>`
     : `<span class="muted">Folder not created yet</span>`;
   return `${pageHeader("Settings", "Your profile, research schedule and local data controls.")}
     <div class="settings-grid"><form id="profile-form" class="card settings-card"><p class="eyebrow">PROFILE</p><h2>Researcher</h2><label class="field"><span>User name</span><input name="name" maxlength="80" value="${esc(s.name)}" placeholder="Your name"></label><label class="field"><span>Registration number</span><input name="registration" maxlength="80" value="${esc(s.registration)}" placeholder="Optional"></label><button class="button button-primary">Save profile</button></form>
-    <form id="appearance-form" class="card settings-card"><p class="eyebrow">APPEARANCE</p><h2>Make it yours</h2><label class="field"><span>Theme</span><select name="theme"><option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option></select></label><label class="field color-setting"><span>Accent colour</span><input type="color" name="accent" value="${esc(s.accent)}"></label><button class="button button-primary">Save appearance</button></form>
+    <form id="appearance-form" class="card settings-card"><p class="eyebrow">APPEARANCE</p><h2>Make it yours</h2><label class="field"><span>Theme</span><select name="theme"><option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option></select></label><fieldset class="accent-options"><legend>Accent colour</legend>${[["#3157D5","Cobalt"],["#6557C8","Indigo"],["#239E9A","Teal"],["#D94B55","Coral"]].map(([value,label]) => `<label class="accent-option" style="--swatch:${value}"><input type="radio" name="accent" value="${value}" ${s.accent.toUpperCase() === value ? "checked" : ""}><span class="accent-swatch"></span><span>${label}</span></label>`).join("")}</fieldset><button class="button button-primary">Save appearance</button></form>
     <form id="schedule-form" class="card settings-card wide"><p class="eyebrow">RESEARCH SCHEDULE</p><h2>Project dates and allocation</h2><p class="muted">Changing these values affects planned dates only. Completion history is preserved.</p><div class="form-grid"><label class="field"><span>Start date</span><input type="date" name="startDate" value="${esc(s.startDate)}" required></label><label class="field"><span>Main deadline</span><input type="date" name="deadline" value="${esc(s.deadline)}" required></label><label class="field"><span>Extension starts</span><input type="date" name="extensionStart" value="${esc(s.extensionStart)}" required></label><label class="field"><span>Extension ends</span><input type="date" name="extensionEnd" value="${esc(s.extensionEnd)}" required></label></div><label class="field"><span>Base allocation per milestone (calendar days)</span><input type="number" name="allocation" min="1" max="365" value="${Number(s.allocation)}" required></label><button class="button button-primary">Save schedule</button></form>
     <form id="shortcuts-form" class="card settings-card wide"><p class="eyebrow">AI SHORTCUTS</p><h2>Existing project conversations</h2><p class="muted">These are links only; no conversation URLs are invented or API integrations implied.</p>${[["qwenUrl", "Qwen project URL"], ["chatgptUrl", "ChatGPT project URL"], ["geminiUrl", "Gemini project URL"]].map(([key, label]) => `<label class="field"><span>${label}</span><input name="${key}" type="url" value="${esc(s[key])}" placeholder="https://"></label>`).join("")}<button class="button button-primary">Save links</button></form>
-    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Set VITE_GOOGLE_CLIENT_ID in the deployment environment to enable Google authorization."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && !driveConfigured) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
+    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured && storageConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured && storageConfigured ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Google OAuth or persistent secure token storage is not configured on the Vercel server."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && (!driveConfigured || !storageConfigured)) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
     <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><div id="gemini-status" role="status" class="integration-status"><span>Server configuration</span><span class="status-pill status-neutral">Checking...</span></div><p class="muted">The Gemini API key is verified only by the secure server endpoint and is never returned to this page.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">REMINDERS</p><h2>Daily reminder</h2><label class="check-setting"><input id="reminder-enabled" type="checkbox" ${s.reminderEnabled ? "checked" : ""}> Enable an in-app daily reminder</label><label class="field"><span>Reminder time</span><input id="reminder-time" type="time" value="${esc(s.reminderTime)}"></label><button class="button button-secondary" data-action="save-reminder">Save reminder</button><p class="muted">Reminder display is local to this open app; browser notifications are not configured in this build.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">DATA MANAGEMENT</p><h2>Your data stays yours</h2><p class="muted">Export a versioned JSON backup or replace this device's data from a validated backup. No credentials are included.</p><div class="button-row"><button class="button button-secondary" data-action="export">Export all data</button><label class="button button-secondary file-button">Import backup<input type="file" id="import-file" accept="application/json,.json" hidden></label><button class="button button-danger-quiet" data-action="clear-data">Clear local data</button></div><p class="privacy-note">Stored on this device using IndexedDB. This app does not use accounts, advertising or analytics. Deleting browser site data also deletes local research data.</p></section>
@@ -710,9 +723,21 @@ function render({ animatePage = false } = {}) {
   const focusPage = focused?.dataset?.page;
   const focusName = focused?.name;
   const previousNavIndex = [...root.querySelectorAll(".nav-list .nav-item")].findIndex(item => item.classList.contains("active"));
+  const previousBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
   root.innerHTML = shell();
   const navList = root.querySelector(".nav-list");
   const nextNavIndex = [...(navList?.querySelectorAll(".nav-item") || [])].findIndex(item => item.classList.contains("active"));
+  const nextBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
+  const bottomNav = root.querySelector(".bottom-nav");
+  const bottomLiquid = root.querySelector(".bottom-nav-liquid");
+  if (bottomNav && bottomLiquid && previousBottomIndex >= 0 && nextBottomIndex >= 0 && previousBottomIndex !== nextBottomIndex &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    bottomLiquid.style.transition = "none";
+    bottomNav.style.setProperty("--liquid-x", `${previousBottomIndex * 100}%`);
+    bottomNav.offsetWidth;
+    bottomLiquid.style.transition = "";
+    bottomNav.style.setProperty("--liquid-x", `${nextBottomIndex * 100}%`);
+  }
   if (animatePage && previousNavIndex >= 0 && nextNavIndex >= 0 && previousNavIndex !== nextNavIndex &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     navList.style.setProperty("--indicator-offset", `${(previousNavIndex - nextNavIndex) * 50}px`);
@@ -748,6 +773,18 @@ function render({ animatePage = false } = {}) {
   if (page === "settings") {
     updateStorageUsage();
     updateGeminiStatus();
+    updateGoogleDriveStatus();
+  }
+
+  async function updateGoogleDriveStatus() {
+    if (googleDriveStatus) return;
+    try {
+      googleDriveStatus = await getGoogleDriveStatus(state.sync.accountEmail);
+      if (page === "settings") render();
+    } catch (error) {
+      googleDriveStatus = { oauthConfigured: false, storageConfigured: false, connected: false, error: error.message };
+      if (page === "settings") render();
+    }
   }
   const dialog = root.querySelector("#completion-dialog");
   if (dialog && !dialog.open) {
@@ -930,7 +967,7 @@ function validateBackup(data) {
       !["startDate", "deadline", "extensionStart", "extensionEnd"].every(key => validDate(importedSettings[key])) ||
       !Number.isInteger(Number(importedSettings.allocation)) || Number(importedSettings.allocation) < 1 ||
       Number(importedSettings.allocation) > 365 ||
-      !/^#[0-9a-f]{6}$/i.test(importedSettings.accent) ||
+      !["#3157D5","#6557C8","#239E9A","#D94B55"].includes(importedSettings.accent.toUpperCase()) ||
       !["name", "registration", "qwenUrl", "chatgptUrl", "geminiUrl", "reminderTime"].every(key => typeof importedSettings[key] === "string") ||
       typeof importedSettings.reminderEnabled !== "boolean" ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(importedSettings.reminderTime) ||
@@ -992,10 +1029,10 @@ document.addEventListener("click", async event => {
       await syncNow({ source: "manual" });
       break;
     case "connect-drive":
-      await connectGoogleDrive();
+      await beginGoogleDriveConnection();
       break;
     case "disconnect-drive":
-      if (confirm("Disconnect Google Drive? Local data and the Drive backup will be kept.")) disconnectGoogleDrive();
+      if (confirm("Disconnect Google Drive? Local data and the Drive backup will be kept.")) await removeGoogleDriveConnection();
       break;
     case "analyze-resource": {
       const form = button.closest("#resource-form");
@@ -1392,7 +1429,8 @@ document.addEventListener("submit", async event => {
   }
   if (form.id === "appearance-form") {
     state.settings.theme = data.theme;
-    state.settings.accent = /^#[0-9a-f]{6}$/i.test(data.accent) ? data.accent : defaults.settings.accent;
+    state.settings.accent = ["#3157D5","#6557C8","#239E9A","#D94B55"].includes(data.accent.toUpperCase())
+      ? data.accent.toUpperCase() : defaults.settings.accent;
     persist(); render(); toast("Appearance updated.");
   }
   if (form.id === "schedule-form") {
@@ -1449,7 +1487,7 @@ function checkReminder() {
 window.addEventListener("online", () => {
   const status = document.querySelector(".connection");
   if (status) status.innerHTML = '<i class="status-dot"></i>Offline-ready';
-  if (state.sync?.connected && isAuthorized()) scheduleAutoSync();
+  if (state.sync?.connected) scheduleAutoSync();
 });
 window.addEventListener("offline", () => {
   const status = document.querySelector(".connection");
@@ -1472,14 +1510,48 @@ async function start() {
   }
   render();
   checkReminder();
-  if (state.sync?.connected && isGoogleDriveConfigured() && navigator.onLine) {
-    authorizeGoogleDrive({ prompt: "none" }).then(async () => {
-      await syncNow({ source: "automatic" });
-    }).catch(error => {
-      state.sync.lastError = "Google Drive authorization must be renewed: " + error.message;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("google_drive") === "connected") {
+    state.sync.connected = true;
+    state.sync.accountEmail = params.get("accountEmail");
+    state.sync.accountName = params.get("accountName") || null;
+    state.sync.lastError = null;
+    persist({ touch: false });
+    toast(`Google Drive connected to ${state.sync.accountEmail || "your account"}.`);
+    window.history.replaceState({}, "", window.location.pathname);
+    await syncNow({ source: "connection" });
+  } else if (params.get("google_drive_error")) {
+    toast(params.get("google_drive_error"), "error");
+    window.history.replaceState({}, "", window.location.pathname);
+  }
+  if (!googleDriveStatus) {
+    try {
+      googleDriveStatus = await getGoogleDriveStatus(state.sync.accountEmail);
+    } catch (error) {
+      googleDriveStatus = { oauthConfigured: false, storageConfigured: false, connected: false, error: error.message };
+    }
+  }
+  if (state.sync?.connected && navigator.onLine) {
+    try {
+      const status = googleDriveStatus?.accountEmail === state.sync.accountEmail
+        ? googleDriveStatus
+        : await getGoogleDriveStatus(state.sync.accountEmail);
+      googleDriveStatus = status;
+      if (!status.connected) {
+        state.sync.connected = false;
+        state.sync.lastError = !status.storageConfigured
+          ? "Persistent secure token storage is not configured."
+          : "Google Drive authorization needs reconnection.";
+        persist({ touch: false });
+        render();
+      } else {
+        await syncNow({ source: "automatic" });
+      }
+    } catch (error) {
+      state.sync.lastError = error.message;
       persist({ touch: false });
       render();
-    });
+    }
   }
   if ("serviceWorker" in navigator && import.meta.env.PROD) {
     navigator.serviceWorker.register("/service-worker.js").catch(error => console.error("Service worker registration failed.", error));

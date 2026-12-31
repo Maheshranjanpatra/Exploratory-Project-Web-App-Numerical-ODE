@@ -1,0 +1,144 @@
+Fix Google Drive authorization repeatedly expiring in the Numerical ODE Research Tracker.
+
+Problem: Google Drive shows "Authorization expired. Connect Google Drive again" after the access token expires.
+
+Required solution:
+1. Replace the browser-only GIS access-token flow with Google's OAuth 2.0 Authorization Code flow.
+2. Request offline access so Google issues a refresh token.
+3. Exchange the authorization code on a secure Vercel serverless backend.
+4. Store refresh tokens securely using persistent encrypted server-side storage. Do not use localStorage, IndexedDB, frontend environment variables, or filesystem storage for refresh tokens.
+5. Automatically refresh expired access tokens on the backend before Drive API requests.
+6. Handle revoked/invalid refresh tokens gracefully and request reconnection only when genuinely necessary.
+7. Preserve the existing Google Drive folder, IndexedDB data, sync functionality and account association.
+8. Never expose the Google client secret, refresh token or access token in frontend code or logs.
+9. Keep manual "Sync Now" functionality working.
+10. If persistent secure storage is not configured, report the missing configuration instead of pretending automatic refresh works.
+Important: Check Google's OAuth Testing-mode refresh-token expiry restrictions for Drive scopes. Explain any remaining limitations.
+
+Do not remove existing features or reset user data.
+Fix Google Drive authorization repeatedly expiring in the Numerical ODE Research Tracker.
+
+Problem: Google Drive shows "Authorization expired. Connect Google Drive again" after the access token expires.
+
+Required solution:
+1. Replace the browser-only GIS access-token flow with Google's OAuth 2.0 Authorization Code flow.
+2. Request offline access so Google issues a refresh token.
+3. Exchange the authorization code on a secure Vercel serverless backend.
+4. Store refresh tokens securely using persistent encrypted server-side storage. Do not use localStorage, IndexedDB, frontend environment variables, or filesystem storage for refresh tokens.
+5. Automatically refresh expired access tokens on the backend before Drive API requests.
+6. Handle revoked/invalid refresh tokens gracefully and request reconnection only when genuinely necessary.
+7. Preserve the existing Google Drive folder, IndexedDB data, sync functionality and account association.
+8. Never expose the Google client secret, refresh token or access token in frontend code or logs.
+9. Keep manual "Sync Now" functionality working.
+10. If persistent secure storage is not configured, report the missing configuration instead of pretending automatic refresh works.
+Important: Check Google's OAuth Testing-mode refresh-token expiry restrictions for Drive scopes. Explain any remaining limitations.
+
+Do not remove existing features or reset user data.
+Redesign the mobile navigation and mobile UI of the Numerical ODE Research Tracker.
+
+Repository: https://github.com/Maheshranjanpatra/Exploratory-Project-Web-App-Numerical-ODE
+1. Mobile bottom navigation
+On mobile devices, replace the current navigation presentation with a beautiful, modern, fixed bottom navigation bar resembling a native mobile application.
+
+Show exactly these four primary destinations:
+1. Dashboard
+2. Resources
+3. Tasks
+4. Diary
+Use appropriate SVG icons for each destination. Do not use emojis.
+Navigation appearance
+- Fixed at the bottom of the screen.
+- Respect mobile safe-area insets, especially on iPhones.
+- Use a premium, minimal, modern design.
+- Match the existing application colour palette and light/dark themes.
+- Include subtle background blur or translucency where appropriate.
+- Rounded navigation container with balanced spacing.
+- Ensure the bar does not cover page content, buttons, forms or other interactive elements.
+- Add appropriate bottom padding to the page content.
+Active navigation animation
+Make navigation switching feel fluid and polished.
+
+When a destination is selected:
+- Animate a liquid-fill effect moving into the selected navigation item.
+- Use a smooth transition with a subtle expanding or flowing background.
+- The selected item should clearly stand out.
+- Display BOTH its icon and text label.
+- Unselected items should display only their icons to keep the bar compact.
+- Animate the selected label appearing and disappearing smoothly.
+- Add a subtle icon transition such as a small scale or position change.
+- Use spring-like easing where practical.
+- Avoid excessive bouncing or distracting effects.
+The liquid-fill effect should look like a smooth flowing transition, not a basic rectangular highlight.
+
+Ensure rapid switching between tabs does not break the animation or cause layout jumps.
+2. Mobile-first responsive design
+Redesign the entire application layout for mobile screens, not just the navigation bar.
+
+Review every existing page and component, including:
+- Dashboard
+- Resources
+- Tasks
+- Diary
+- Settings
+- Research resource forms
+- Task forms and dialogs
+- Cards, lists and tables
+- Search and filter controls
+- Modals and dropdowns
+- Empty states and notifications
+Requirements:
+- No horizontal overflow.
+- Appropriate mobile typography and spacing.
+- Touch-friendly controls, preferably at least 44px high.
+- Responsive cards and layouts.
+- Forms should use available screen width.
+- Dialogs should fit small screens and remain scrollable.
+- Tables should adapt intelligently, using responsive cards or horizontal scrolling only when necessary.
+- Keep important actions easily accessible.
+- Ensure keyboard opening does not make forms or action buttons inaccessible.
+- Respect safe areas at the top and bottom.
+Do not simply scale down the desktop layout. Reorganise components where necessary for mobile usability.
+3. Desktop behaviour
+- Preserve the existing desktop navigation and layout.
+- The new bottom navigation should only appear at the mobile breakpoint.
+- Do not unnecessarily change desktop styling or behaviour.
+- Ensure a clean transition between mobile and desktop breakpoints.
+4. Side menu — DO NOT TOUCH
+This is an important restriction.
+
+Keep the existing side menu exactly as it is.
+- Do not redesign it.
+- Do not remove any menu items.
+- Do not rename or reorganise its items.
+- Do not change its existing functionality.
+- Keep all existing secondary navigation items and features inside the side menu.
+- The four bottom navigation items are the ONLY primary mobile navigation destinations.
+The bottom navigation must coexist with the existing side menu, not replace it.
+5. Technical and performance requirements
+- Inspect the existing navigation and routing before implementation.
+- Reuse existing routes, navigation handlers and state.
+- Do not introduce duplicate navigation systems.
+- Use the existing icon approach and SVG icons.
+- Prefer lightweight CSS animations over heavy JavaScript animation libraries.
+- Use GPU-friendly transforms and opacity where possible.
+- Avoid unnecessary animation on low-performance devices.
+- Respect prefers-reduced-motion.
+- Prevent content from jumping when the active tab changes.
+- Preserve existing data, IndexedDB storage and application functionality.
+- Preserve both light and dark themes.
+6. Final verification
+Test:
+- All four bottom navigation destinations.
+- Active and inactive icon states.
+- Liquid-fill transitions.
+- Rapid navigation switching.
+- Side menu functionality.
+- Small mobile screens.
+- Tablet and desktop layouts.
+- Light and dark themes.
+- Safe-area spacing.
+- Forms, modals and keyboard behaviour.
+- No horizontal overflow.
+Do not add new features or redesign unrelated functionality.
+
+At completion, provide a concise report of the files changed and the mobile screen sizes tested.

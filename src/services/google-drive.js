@@ -1,152 +1,74 @@
-const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
-const DRIVE_ROOT = "https://www.googleapis.com/drive/v3";
-const UPLOAD_ROOT = "https://www.googleapis.com/upload/drive/v3";
 const APPLICATION_ID = "my-project-research-tracker";
 const FOLDER_NAME = "Research Tracker";
 const SYNC_FILE_NAME = "my-project-data.json";
-const SCOPES = "openid email profile https://www.googleapis.com/auth/drive.file";
 
-let gisPromise;
-let tokenClient;
-let accessToken = null;
-let tokenExpiresAt = 0;
-
-export function isGoogleDriveConfigured() {
-  return Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
-}
-
-export function isAuthorized() {
-  return Boolean(accessToken && Date.now() < tokenExpiresAt);
-}
-
-function loadGoogleIdentityServices() {
-  if (gisPromise) return gisPromise;
-  gisPromise = new Promise((resolve, reject) => {
-    if (window.google?.accounts?.oauth2) {
-      resolve();
-      return;
-    }
-    const script = document.querySelector('script[data-google-identity]');
-    if (script) {
-      script.addEventListener("load", resolve, { once: true });
-      script.addEventListener("error", () => reject(new Error("Google Identity Services could not be loaded.")), { once: true });
-      return;
-    }
-    const element = document.createElement("script");
-    element.src = GIS_SCRIPT_URL;
-    element.async = true;
-    element.defer = true;
-    element.dataset.googleIdentity = "true";
-    element.onload = resolve;
-    element.onerror = () => reject(new Error("Google Identity Services could not be loaded."));
-    document.head.append(element);
-  });
-  return gisPromise;
-}
-
-export async function authorizeGoogleDrive({ prompt = "" } = {}) {
-  if (!isGoogleDriveConfigured()) throw new Error("VITE_GOOGLE_CLIENT_ID is not configured.");
-  await loadGoogleIdentityServices();
-  return new Promise((resolve, reject) => {
-    tokenClient = tokenClient || window.google.accounts.oauth2.initTokenClient({
-      client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
-      scope: SCOPES,
-      callback: async response => {
-        if (response.error) {
-          if (response.error === "access_denied") reject(new Error("Google Drive authorization was cancelled."));
-          else reject(new Error(`Google authorization failed: ${response.error}`));
-          return;
-        }
-        accessToken = response.access_token;
-        tokenExpiresAt = Date.now() + (Number(response.expires_in || 3600) - 60) * 1000;
-        try {
-          resolve({ accessToken, expiresAt: tokenExpiresAt });
-        } catch (error) {
-          reject(error);
-        }
-      },
-      error_callback: error => reject(new Error(error?.type === "popup_closed" ? "Google Drive authorization was cancelled." : "Google Drive authorization could not be completed."))
-    });
-    tokenClient.requestAccessToken({ prompt });
-  });
-}
-
-export function revokeGoogleDriveAccess() {
-  if (accessToken && window.google?.accounts?.oauth2?.revoke) {
-    window.google.accounts.oauth2.revoke(accessToken, () => {});
-  }
-  accessToken = null;
-  tokenExpiresAt = 0;
-}
-
-export async function ensureValidToken() {
-  if (!accessToken || Date.now() >= tokenExpiresAt) {
-    throw new Error("Google Drive authorization expired. Connect Google Drive again.");
-  }
-  return accessToken;
-}
-
-async function driveRequest(path, options = {}) {
-  const token = await ensureValidToken();
-  const response = await fetch(`${path.startsWith("http") ? "" : DRIVE_ROOT}${path}`, {
+async function api(path, options = {}) {
+  const response = await fetch(path, {
     ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.headers || {})
-    }
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
   });
-  if (response.status === 401) {
-    revokeGoogleDriveAccess();
-    throw new Error("Google Drive authorization expired or was revoked. Connect again.");
-  }
+  const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    let detail = "";
-    try {
-      const body = await response.json();
-      detail = body.error?.message || "";
-    } catch {}
-    throw new Error(detail ? `Google Drive request failed: ${detail}` : `Google Drive request failed (${response.status}).`);
+    const error = new Error(body.error || `Google Drive server request failed (${response.status}).`);
+    error.reconnectRequired = Boolean(body.reconnectRequired);
+    error.missing = body.missing || [];
+    throw error;
   }
-  return response.status === 204 ? null : response.json();
+  return body;
 }
 
-export async function getGoogleAccount() {
-  const token = await ensureValidToken();
-  const response = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-    headers: { Authorization: `Bearer ${token}` }
+export async function getGoogleDriveStatus(accountEmail = "") {
+  const params = accountEmail ? `?accountEmail=${encodeURIComponent(accountEmail)}` : "";
+  return api(`/api/google-drive/status${params}`, { headers: {} });
+}
+
+export function connectGoogleDrive(accountEmail = "") {
+  const params = accountEmail ? `?accountEmail=${encodeURIComponent(accountEmail)}` : "";
+  window.location.assign(`/api/google-drive/oauth/start${params}`);
+}
+
+export async function disconnectGoogleDrive(accountEmail) {
+  return api("/api/google-drive/disconnect", {
+    method: "POST",
+    body: JSON.stringify({ accountEmail })
   });
-  if (!response.ok) throw new Error("Could not retrieve the connected Google account.");
-  const profile = await response.json();
-  return {
-    email: profile.email || null,
-    name: profile.name || null,
-    id: profile.id || null
-  };
 }
 
-async function findFolder() {
-  const exactAppFolder = await driveRequest(`/files?${new URLSearchParams({
+async function driveRequest(accountEmail, path, options = {}) {
+  const result = await api("/api/google-drive/proxy", {
+    method: "POST",
+    body: JSON.stringify({
+      accountEmail,
+      path,
+      method: options.method || "GET",
+      headers: options.headers || {},
+      body: options.body
+    })
+  });
+  return result.data;
+}
+
+async function findFolder(accountEmail) {
+  const exactAppFolder = await driveRequest(accountEmail, `/files?${new URLSearchParams({
     q: `appProperties has { key='myProjectApplicationId' and value='${APPLICATION_ID}' } and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     fields: "files(id,name,webViewLink,appProperties)",
     spaces: "drive",
     pageSize: "10"
   })}`);
-  if (exactAppFolder.files?.length) return exactAppFolder.files[0];
-
-  return null;
+  return exactAppFolder.files?.[0] || null;
 }
 
-export async function ensureDedicatedFolder() {
-  await ensureValidToken();
-  const existing = await findFolder();
+export async function ensureDedicatedFolder(accountEmail) {
+  const existing = await findFolder(accountEmail);
   if (existing) {
     if (!existing.webViewLink) {
-      const refreshed = await driveRequest(`/files/${encodeURIComponent(existing.id)}?${new URLSearchParams({ fields: "id,name,webViewLink,appProperties" })}`);
-      return refreshed;
+      return driveRequest(accountEmail, `/files/${encodeURIComponent(existing.id)}?${new URLSearchParams({
+        fields: "id,name,webViewLink,appProperties"
+      })}`);
     }
     return existing;
   }
-  return driveRequest("/files?fields=id,name,webViewLink,appProperties", {
+  return driveRequest(accountEmail, "/files?fields=id,name,webViewLink,appProperties", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -160,8 +82,8 @@ export async function ensureDedicatedFolder() {
   });
 }
 
-export async function findSyncFile(folderId) {
-  const result = await driveRequest(`/files?${new URLSearchParams({
+export async function findSyncFile(accountEmail, folderId) {
+  const result = await driveRequest(accountEmail, `/files?${new URLSearchParams({
     q: `('${folderId}' in parents) and name='${SYNC_FILE_NAME}' and trashed=false`,
     fields: "files(id,name,modifiedTime,webViewLink,appProperties)",
     spaces: "drive",
@@ -170,21 +92,11 @@ export async function findSyncFile(folderId) {
   return result.files?.[0] || null;
 }
 
-export async function downloadSyncFile(file) {
-  const token = await ensureValidToken();
-  const response = await fetch(`${DRIVE_ROOT}/files/${encodeURIComponent(file.id)}?alt=media`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (response.status === 401) {
-    revokeGoogleDriveAccess();
-    throw new Error("Google Drive authorization expired or was revoked. Connect again.");
-  }
-  if (!response.ok) throw new Error(`Could not download the remote research backup (${response.status}).`);
-  return response.json();
+export async function downloadSyncFile(accountEmail, file) {
+  return driveRequest(accountEmail, `/files/${encodeURIComponent(file.id)}?alt=media`);
 }
 
-export async function uploadSyncFile(folderId, envelope, existingFile = null) {
-  const token = await ensureValidToken();
+export async function uploadSyncFile(accountEmail, folderId, envelope, existingFile = null) {
   const metadata = {
     name: SYNC_FILE_NAME,
     mimeType: "application/json",
@@ -209,27 +121,12 @@ export async function uploadSyncFile(folderId, envelope, existingFile = null) {
     `--${boundary}--`,
     ""
   ].join("\r\n");
-  const url = existingFile
-    ? `${UPLOAD_ROOT}/files/${encodeURIComponent(existingFile.id)}?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties`
-    : `${UPLOAD_ROOT}/files?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties`;
-  const response = await fetch(url, {
+  const path = existingFile
+    ? `/upload/drive/v3/files/${encodeURIComponent(existingFile.id)}?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties`
+    : "/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties";
+  return driveRequest(accountEmail, path, {
     method: existingFile ? "PATCH" : "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": `multipart/related; boundary=${boundary}`
-    },
+    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     body
   });
-  if (response.status === 401) {
-    revokeGoogleDriveAccess();
-    throw new Error("Google Drive authorization expired or was revoked. Connect again.");
-  }
-  if (!response.ok) {
-    let detail = "";
-    try {
-      detail = (await response.json()).error?.message || "";
-    } catch {}
-    throw new Error(detail ? `Google Drive upload failed: ${detail}` : `Google Drive upload failed (${response.status}).`);
-  }
-  return response.json();
 }
