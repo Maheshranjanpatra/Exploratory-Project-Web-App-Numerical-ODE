@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import handler from "./gemini.js";
+
+function invoke({ method = "POST", body = {} } = {}) {
+  const response = {
+    headers: {},
+    setHeader(name, value) { this.headers[name] = value; },
+    end(value) { this.body = value; }
+  };
+  return handler({ method, body, headers: {} }, response).then(() => ({
+    ...response,
+    json() { return Promise.resolve(JSON.parse(this.body)); }
+  }));
+}
+
+test("Gemini analysis requires a model ID before fetching the submitted resource", async t => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "server-test-secret";
+  let fetched = false;
+  globalThis.fetch = async () => {
+    fetched = true;
+    throw new Error("Missing model IDs must not trigger provider requests.");
+  };
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await invoke({ body: { url: "https://example.test/resource" } });
+  assert.equal(response.statusCode, 400);
+  assert.equal((await response.json()).code, "GEMINI_UNSUPPORTED_MODEL");
+  assert.equal(fetched, false);
+});
+
+test("Gemini API uses a Node response and rejects non-POST requests", async () => {
+  const response = await invoke({ method: "GET" });
+  assert.equal(response.statusCode, 405);
+  assert.equal(response.headers["Content-Type"], "application/json");
+});

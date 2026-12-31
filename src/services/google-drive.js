@@ -1,78 +1,111 @@
 const APPLICATION_ID = "my-project-research-tracker";
 const FOLDER_NAME = "Research Tracker";
 const SYNC_FILE_NAME = "my-project-data.json";
+const DRIVE_SCOPE = "openid email profile https://www.googleapis.com/auth/drive.file";
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(body.error || `Google Drive server request failed (${response.status}).`);
-    error.reconnectRequired = Boolean(body.reconnectRequired);
-    error.missing = body.missing || [];
-    error.storageError = body.storageError || "";
-    error.storageReady = body.storageReady;
-    error.storageConfigured = body.storageConfigured;
-    error.oauthConfigured = body.oauthConfigured;
-    throw error;
+let accessToken = "";
+let tokenExpiresAt = 0;
+
+function getTokenClient(callback) {
+  if (!window.google?.accounts?.oauth2) {
+    throw new Error("Google Identity Services is not ready. Check your connection and try again.");
   }
-  return body;
-}
-
-export async function getGoogleDriveStatus(accountEmail = "") {
-  const params = accountEmail ? `?accountEmail=${encodeURIComponent(accountEmail)}` : "";
-  return api(`/api/google-drive/status${params}`, { headers: {} });
-}
-
-export function connectGoogleDrive(accountEmail = "") {
-  const params = accountEmail ? `?accountEmail=${encodeURIComponent(accountEmail)}` : "";
-  window.location.assign(`/api/google-drive/oauth/start${params}`);
-}
-
-export async function disconnectGoogleDrive(accountEmail) {
-  return api("/api/google-drive/disconnect", {
-    method: "POST",
-    body: JSON.stringify({ accountEmail })
+  return window.google.accounts.oauth2.initTokenClient({
+    client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+    scope: DRIVE_SCOPE,
+    callback
   });
 }
 
-async function driveRequest(accountEmail, path, options = {}) {
-  const result = await api("/api/google-drive/proxy", {
-    method: "POST",
-    body: JSON.stringify({
-      accountEmail,
-      path,
-      method: options.method || "GET",
-      headers: options.headers || {},
-      body: options.body
-    })
+export function getGoogleDriveAccessToken() {
+  if (!import.meta.env.VITE_GOOGLE_CLIENT_ID) {
+    throw new Error("VITE_GOOGLE_CLIENT_ID is not configured for this deployment.");
+  }
+  if (accessToken && tokenExpiresAt > Date.now() + 30_000) return Promise.resolve(accessToken);
+
+  return new Promise((resolve, reject) => {
+    const client = getTokenClient(response => {
+      if (response.error || !response.access_token) {
+        reject(new Error(response.error_description || response.error || "Google Drive authorization failed."));
+        return;
+      }
+      accessToken = response.access_token;
+      tokenExpiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
+      resolve(accessToken);
+    });
+    client.requestAccessToken();
   });
-  return result.data;
 }
 
-async function findFolder(accountEmail) {
-  const exactAppFolder = await driveRequest(accountEmail, `/files?${new URLSearchParams({
+export async function getGoogleDriveAccount(token) {
+  try {
+    const response = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!response.ok) return null;
+    const profile = await response.json();
+    return { email: profile.email || "", name: profile.name || "" };
+  } catch {
+    return null;
+  }
+}
+
+export function disconnectGoogleDrive() {
+  if (accessToken && window.google?.accounts?.oauth2) {
+    window.google.accounts.oauth2.revoke(accessToken);
+  }
+  accessToken = "";
+  tokenExpiresAt = 0;
+}
+
+async function driveRequest(token, path, options = {}) {
+  const root = path.startsWith("/upload/")
+    ? "https://www.googleapis.com"
+    : "https://www.googleapis.com/drive/v3";
+  const response = await fetch(`${root}${path}`, {
+    method: options.method || "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.headers || {})
+    },
+    body: options.body
+  });
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  if (!response.ok) {
+    if (response.status === 401) {
+      accessToken = "";
+      tokenExpiresAt = 0;
+    }
+    throw new Error(data?.error?.message || data?.error || `Google Drive request failed (${response.status}).`);
+  }
+  return data;
+}
+
+async function findFolder(token) {
+  const result = await driveRequest(token, `/files?${new URLSearchParams({
     q: `appProperties has { key='myProjectApplicationId' and value='${APPLICATION_ID}' } and mimeType='application/vnd.google-apps.folder' and trashed=false`,
     fields: "files(id,name,webViewLink,appProperties)",
     spaces: "drive",
     pageSize: "10"
   })}`);
-  return exactAppFolder.files?.[0] || null;
+  return result.files?.[0] || null;
 }
 
-export async function ensureDedicatedFolder(accountEmail) {
-  const existing = await findFolder(accountEmail);
+export async function ensureDedicatedFolder(token) {
+  const existing = await findFolder(token);
   if (existing) {
     if (!existing.webViewLink) {
-      return driveRequest(accountEmail, `/files/${encodeURIComponent(existing.id)}?${new URLSearchParams({
+      return driveRequest(token, `/files/${encodeURIComponent(existing.id)}?${new URLSearchParams({
         fields: "id,name,webViewLink,appProperties"
       })}`);
     }
     return existing;
   }
-  return driveRequest(accountEmail, "/files?fields=id,name,webViewLink,appProperties", {
+  return driveRequest(token, "/files?fields=id,name,webViewLink,appProperties", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -86,8 +119,8 @@ export async function ensureDedicatedFolder(accountEmail) {
   });
 }
 
-export async function findSyncFile(accountEmail, folderId) {
-  const result = await driveRequest(accountEmail, `/files?${new URLSearchParams({
+export async function findSyncFile(token, folderId) {
+  const result = await driveRequest(token, `/files?${new URLSearchParams({
     q: `('${folderId}' in parents) and name='${SYNC_FILE_NAME}' and trashed=false`,
     fields: "files(id,name,modifiedTime,webViewLink,appProperties)",
     spaces: "drive",
@@ -96,11 +129,11 @@ export async function findSyncFile(accountEmail, folderId) {
   return result.files?.[0] || null;
 }
 
-export async function downloadSyncFile(accountEmail, file) {
-  return driveRequest(accountEmail, `/files/${encodeURIComponent(file.id)}?alt=media`);
+export async function downloadSyncFile(token, file) {
+  return driveRequest(token, `/files/${encodeURIComponent(file.id)}?alt=media`);
 }
 
-export async function uploadSyncFile(accountEmail, folderId, envelope, existingFile = null) {
+export async function uploadSyncFile(token, folderId, envelope, existingFile = null) {
   const metadata = {
     name: SYNC_FILE_NAME,
     mimeType: "application/json",
@@ -128,7 +161,7 @@ export async function uploadSyncFile(accountEmail, folderId, envelope, existingF
   const path = existingFile
     ? `/upload/drive/v3/files/${encodeURIComponent(existingFile.id)}?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties`
     : "/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,webViewLink,appProperties";
-  return driveRequest(accountEmail, path, {
+  return driveRequest(token, path, {
     method: existingFile ? "PATCH" : "POST",
     headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
     body

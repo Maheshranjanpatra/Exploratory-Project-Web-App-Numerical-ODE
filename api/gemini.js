@@ -1,6 +1,6 @@
 import dns from "node:dns/promises";
 import { Agent, fetch as undiciFetch } from "undici";
-import { GEMINI_MODEL_CATALOG, generateGeminiContent, getGeminiModel, unsupportedGeminiModelError } from "./gemini/_models.js";
+import { generateGeminiContent, isValidGeminiModel } from "./gemini/_models.js";
 
 const PRIVATE_HOSTS = new Set(["localhost", "localhost.localdomain", "0.0.0.0"]);
 const RATE_LIMIT = new Map();
@@ -8,7 +8,11 @@ const RATE_LIMIT_WINDOW = 60_000;
 const RATE_LIMIT_MAX = 10;
 
 function rateLimited(request) {
-  const ip = String(request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip") || "unknown").split(",")[0].trim();
+  const headers = request.headers || {};
+  const ip = String(
+    headers.get?.("x-forwarded-for") || headers["x-forwarded-for"] ||
+    headers.get?.("x-real-ip") || headers["x-real-ip"] || "unknown"
+  ).split(",")[0].trim();
   const now = Date.now();
   const entry = RATE_LIMIT.get(ip);
   if (!entry || now - entry.start >= RATE_LIMIT_WINDOW) {
@@ -230,44 +234,56 @@ export function validateMetadata(payload) {
   };
 }
 
-function jsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
-  });
+function jsonResponse(response, body, status = 200) {
+  response.statusCode = status;
+  response.setHeader("Content-Type", "application/json");
+  response.setHeader("Cache-Control", "no-store");
+  response.end(JSON.stringify(body));
 }
 
-export default async function handler(request) {
-  if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
-  if (rateLimited(request)) return jsonResponse({ error: "Too many Gemini requests. Try again later.", code: "RATE_LIMITED" }, 429);
+function requestBody(request, maxBytes) {
   let input;
   try {
-    const text = await request.text();
-    if (text.length > 8192) return jsonResponse({ error: "Request body is too large.", code: "REQUEST_TOO_LARGE" }, 413);
-    input = JSON.parse(text);
+    if (typeof request.body === "string") {
+      if (Buffer.byteLength(request.body, "utf8") > maxBytes) return null;
+      input = JSON.parse(request.body);
+    } else {
+      input = request.body || {};
+      if (Buffer.byteLength(JSON.stringify(input), "utf8") > maxBytes) return null;
+    }
   } catch {
-    return jsonResponse({ error: "Invalid JSON request.", code: "INVALID_REQUEST" }, 400);
+    return undefined;
   }
+  return input;
+}
+
+export default async function handler(request, response) {
+  if (request.method !== "POST") return jsonResponse(response, { error: "Method not allowed." }, 405);
+  if (rateLimited(request)) return jsonResponse(response, { error: "Too many Gemini requests. Try again later.", code: "RATE_LIMITED" }, 429);
+  const input = requestBody(request, 8192);
+  if (input === null) return jsonResponse(response, { error: "Request body is too large.", code: "REQUEST_TOO_LARGE" }, 413);
+  if (!input) return jsonResponse(response, { error: "Invalid JSON request.", code: "INVALID_REQUEST" }, 400);
   if (!input || typeof input !== "object" || Array.isArray(input) ||
       !input.url || typeof input.url !== "string") {
-    return jsonResponse({ error: "A resource URL is required.", code: "INVALID_URL" }, 400);
+    return jsonResponse(response, { error: "A resource URL is required.", code: "INVALID_URL" }, 400);
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return jsonResponse({ error: "GEMINI_API_KEY is not configured on this deployment.", code: "GEMINI_MISSING_API_KEY" }, 503);
+  if (!apiKey) return jsonResponse(response, { error: "GEMINI_API_KEY is not configured on this deployment.", code: "GEMINI_MISSING_API_KEY" }, 503);
   const model = typeof input.model === "string" ? input.model : "";
-  if (!model) return jsonResponse({ error: "A selected Gemini model is required.", code: "GEMINI_UNSUPPORTED_MODEL" }, 400);
-  if (!getGeminiModel(model)) {
-    const unsupported = unsupportedGeminiModelError();
-    return jsonResponse(unsupported, unsupported.status);
+  if (!isValidGeminiModel(model)) {
+    return jsonResponse(response, {
+      error: "A valid Gemini model ID is required (for example, gemini-2.5-flash).",
+      code: "GEMINI_UNSUPPORTED_MODEL"
+    }, 400);
   }
 
-  const sharedDeadline = AbortSignal.timeout(30000);
+  const sharedDeadline = AbortSignal.timeout(8500);
   let fetched;
   try {
     fetched = await fetchSafely(input.url, sharedDeadline);
   } catch (error) {
-    return jsonResponse({ error: error.message, code: error.code || "FETCH_FAILED" }, error.status || 422);
+    return jsonResponse(response, { error: error.message, code: error.code || "FETCH_FAILED" }, error.status || 422);
   }
   const contentType = fetched.response.headers.get("content-type") || "";
   if (!contentType.includes("application/pdf") &&
@@ -275,7 +291,7 @@ export default async function handler(request) {
       !contentType.includes("application/xhtml+xml") &&
       !contentType.includes("text/plain")) {
     await fetched.dispatcher.close();
-    return jsonResponse({ error: "The resource content type is not supported.", code: "UNSUPPORTED_CONTENT_TYPE" }, 415);
+    return jsonResponse(response, { error: "The resource content type is not supported.", code: "UNSUPPORTED_CONTENT_TYPE" }, 415);
   }
   let promptContext;
   let inlinePdf = null;
@@ -285,7 +301,7 @@ export default async function handler(request) {
     try {
       bytes = await readLimited(fetched.response, 3 * 1024 * 1024, fetched.dispatcher);
     } catch (error) {
-      return jsonResponse({ error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
+      return jsonResponse(response, { error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
     }
     inlinePdf = {
       mimeType: "application/pdf",
@@ -297,7 +313,7 @@ export default async function handler(request) {
     try {
       bytes = await readLimited(fetched.response, 2 * 1024 * 1024, fetched.dispatcher);
     } catch (error) {
-      return jsonResponse({ error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
+      return jsonResponse(response, { error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
     }
     const text = new TextDecoder().decode(bytes);
     const extracted = extractHtml(text, fetched.finalUrl);
@@ -352,8 +368,8 @@ export default async function handler(request) {
       }
     });
   } catch (error) {
-    return jsonResponse({ error: error.message, code: error.code || "GEMINI_PROVIDER_ERROR" }, error.status || 502);
-  } finally {}
+    return jsonResponse(response, { error: error.message, code: error.code || "GEMINI_PROVIDER_ERROR" }, error.status || 502);
+  }
 
   const text = geminiPayload.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("") || "";
   let parsed;
@@ -361,13 +377,13 @@ export default async function handler(request) {
     const cleaned = text.trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
     parsed = JSON.parse(cleaned);
   } catch {
-    return jsonResponse({ error: "Gemini returned invalid metadata JSON.", code: "INVALID_AI_RESPONSE" }, 502);
+    return jsonResponse(response, { error: "Gemini returned invalid metadata JSON.", code: "INVALID_AI_RESPONSE" }, 502);
   }
   try {
     const validated = validateMetadata(parsed);
     validated.metadata.url = input.url;
-    return jsonResponse(validated);
+    return jsonResponse(response, validated);
   } catch (error) {
-    return jsonResponse({ error: error.message, code: "INVALID_AI_RESPONSE" }, 502);
+    return jsonResponse(response, { error: error.message, code: "INVALID_AI_RESPONSE" }, 502);
   }
 }
