@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet" fill="none">
+  <defs>
+    <linearGradient id="frame" x1="52" y1="42" x2="351" y2="360" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#253b78"/>
+      <stop offset=".52" stop-color="#192337"/>
+      <stop offset="1" stop-color="#121a2b"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="96" y1="120" x2="306" y2="284" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4d9fe8"/>
+      <stop offset=".35" stop-color="#3157d5"/>
+      <stop offset=".68" stop-color="#6557c8"/>
+      <stop offset="1" stop-color="#8b6bd6"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="0" cy="0" r="1" gradientTransform="matrix(0 193 -193 0 200 198)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3157d5" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#3157d5" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="48" y="71" width="304" height="270" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <clipPath id="frame-clip">
+      <rect x="18" y="18" width="364" height="364" rx="92"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#frame-clip)">
+    <rect x="18" y="18" width="364" height="364" rx="92" fill="url(#frame)"/>
+    <rect x="18" y="18" width="364" height="364" fill="url(#aura)"/>
+    <g stroke="#91acd8" stroke-opacity=".13">
+      <path d="M92 310V92h216v218H92Z"/>
+      <path d="M146 92v218m108-218v218M92 146h216M92 254h216"/>
+    </g>
+    <path d="M95 290V139c0-17 22-24 32-10l54 77c9 13 29 13 38 0l54-77c10-14 32-7 32 10v151" stroke="url(#mark)" stroke-linecap="round" stroke-linejoin="round" stroke-width="15"/>
+    <path d="M83 253c38 0 47-23 67-23 21 0 23 19 43 19 25 0 34-48 59-48 19 0 29 15 65 15" stroke="#b8f2d0" stroke-linecap="round" stroke-opacity=".88" stroke-width="4"/>
+    <path d="M83 253c38 0 47-23 67-23 21 0 23 19 43 19 25 0 34-48 59-48 19 0 29 15 65 15" stroke="url(#mark)" stroke-linecap="round" stroke-width="7" filter="url(#glow)" opacity=".8"/>
+    <circle cx="150" cy="230" r="5" fill="#b8f2d0"/>
+    <circle cx="252" cy="201" r="5" fill="#4d9fe8"/>
+    <circle cx="317" cy="216" r="5" fill="#8b6bd6"/>
+    <circle cx="200" cy="200" r="144" stroke="#91acd8" stroke-opacity=".1"/>
+  </g>
+  <rect x="18.75" y="18.75" width="362.5" height="362.5" rx="91.25" stroke="#8ba7df" stroke-opacity=".42" stroke-width="1.5"/>
+</svg>

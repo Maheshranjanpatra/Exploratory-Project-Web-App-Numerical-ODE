@@ -1,0 +1,119 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.vercel
+# ==========================================
+# Dependencies
+# ==========================================
+node_modules/
+bower_components/
+
+# ==========================================
+# Build output
+# ==========================================
+dist/
+build/
+out/
+.cache/
+.vite/
+
+# ==========================================
+# Environment variables and secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# ==========================================
+# Logs
+# ==========================================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ==========================================
+# Operating system files
+# ==========================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100/
+.Trashes/
+Thumbs.db
+Desktop.ini
+
+# ==========================================
+# IDE and editor settings
+# ==========================================
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*.swn
+*~
+
+# ==========================================
+# Temporary files
+# ==========================================
+tmp/
+temp/
+.cache/
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+
+# ==========================================
+# Testing and coverage
+# ==========================================
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# ==========================================
+# Package manager / tool caches
+# ==========================================
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/build-state.yml
+
+# ==========================================
+# Debug and profiling
+# ==========================================
+*.prof
+*.heapsnapshot
+
+# ==========================================
+# Local databases and backups
+# ==========================================
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+
+# ==========================================
+# Python leftovers (if any)
+# ==========================================
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# ==========================================
+# Miscellaneous
+# ==========================================
+.DS_Store
+*.orig
+*.rej
