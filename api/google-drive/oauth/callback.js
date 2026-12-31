@@ -1,4 +1,4 @@
-import { configStatus, json, normalizeEmail, oauthConfig, redirect, storeRefreshToken, verifyState } from "../_oauth.js";
+import { accountHash, configStatus, createSession, json, normalizeEmail, oauthConfig, redirect, signSession, storeRefreshToken, verifyState } from "../_oauth.js";
 
 function callbackUrl(error) {
   return `/?google_drive_error=${encodeURIComponent(error)}`;
@@ -13,8 +13,9 @@ export default async function handler(request, response) {
   const stateCookie = cookie.split(";").map(value => value.trim()).find(value => value.startsWith("google_oauth_state="));
   const cookieState = stateCookie ? decodeURIComponent(stateCookie.slice("google_oauth_state=".length)) : "";
   try {
-    const state = verifyState(request.query.state);
-    if (!cookieState || state !== cookieState) throw new Error("OAuth state cookie mismatch.");
+    const queryState = String(request.query.state || "");
+    if (!cookieState || queryState !== cookieState) throw new Error("OAuth state cookie mismatch.");
+    const state = verifyState(queryState);
     if (request.query.error) throw new Error(request.query.error === "access_denied" ? "Google Drive authorization was cancelled." : `Google authorization failed: ${request.query.error}`);
     if (!request.query.code) throw new Error("Google did not return an authorization code.");
     const config = oauthConfig();
@@ -39,7 +40,8 @@ export default async function handler(request, response) {
     const profile = await profileResponse.json();
     if (!profileResponse.ok || !profile.email) throw new Error("Could not retrieve the connected Google account.");
     const email = normalizeEmail(profile.email);
-    if (state.accountEmail && normalizeEmail(state.accountEmail) !== email) {
+    const hash = accountHash(email);
+    if (state.accountHash && state.accountHash !== hash) {
       throw new Error("The connected Google account does not match the existing account association.");
     }
     await storeRefreshToken(email, {
@@ -48,12 +50,12 @@ export default async function handler(request, response) {
       accountName: profile.name || "",
       accountId: profile.sub || ""
     });
-    const params = new URLSearchParams({
-      google_drive: "connected",
-      accountEmail: email,
-      accountName: profile.name || ""
-    });
-    response.setHeader("Set-Cookie", "google_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+    const sessionId = await createSession(email);
+    const params = new URLSearchParams({ google_drive: "connected" });
+    response.setHeader("Set-Cookie", [
+      `google_drive_session=${encodeURIComponent(signSession(sessionId))}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
+      "google_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"
+    ]);
     return redirect(response, `/?${params}`);
   } catch (error) {
     return redirect(response, callbackUrl(error.message || "Google Drive connection failed."));

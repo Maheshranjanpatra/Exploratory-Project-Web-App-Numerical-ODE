@@ -38,6 +38,13 @@ export function touchSyncState(state) {
   return state;
 }
 
+export function calculateSyncDelay(lastSuccess, now = Date.now()) {
+  if (!lastSuccess) return 30 * 60 * 1000;
+  const last = Date.parse(lastSuccess || "");
+  const elapsed = Number.isFinite(last) ? Math.max(0, now - last) : 30 * 60 * 1000;
+  return Math.max(0, 30 * 60 * 1000 - elapsed);
+}
+
 export function buildSyncEnvelope(state, deviceId) {
   normalizeSyncState(state);
   const serializable = structuredClone(state);

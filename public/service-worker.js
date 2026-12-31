@@ -1,4 +1,4 @@
-const CACHE = "my-project-shell-v5";
+const CACHE = "my-project-shell-v6";
 
 async function precacheAppShell() {
   const cache = await caches.open(CACHE);
@@ -9,7 +9,7 @@ async function precacheAppShell() {
     .map(match => match[1])
     .filter(path => !path.startsWith("/api/"));
   await cache.put("/", response);
-  const appAssets = [...new Set([...assets, "/icons/icon-192.png", "/icons/icon-512.png", "/icons/research-logo.svg", "/ambient-pattern.svg"])];
+  const appAssets = [...new Set([...assets, "/icons/icons-192.png", "/icons/icons-512.png", "/icons/research-logo.svg", "/ambient-pattern.svg"])];
   await cache.addAll(appAssets);
   const currentBundles = new Set(appAssets.filter(path => path.startsWith("/assets/")));
   const cachedRequests = await cache.keys();

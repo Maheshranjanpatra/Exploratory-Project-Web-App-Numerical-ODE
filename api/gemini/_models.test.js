@@ -15,6 +15,7 @@ test("curated Gemini models are allowlisted and unknown browser selections are r
   }
   assert.equal(getGeminiModel("arbitrary-model"), null);
   assert.equal(unsupportedGeminiModelError().code, "GEMINI_UNSUPPORTED_MODEL");
+  assert.equal(getGeminiModel("gemini-4-hydrogen")?.name, "Gemini Hydrogen");
 });
 
 test("model availability intersects the curated catalogue with generateContent support", async () => {

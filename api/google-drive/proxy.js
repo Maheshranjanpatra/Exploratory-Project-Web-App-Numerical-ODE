@@ -1,4 +1,4 @@
-import { configStatus, deleteRefreshToken, isInvalidGrant, json, loadRefreshToken, normalizeEmail, parseBody } from "./_oauth.js";
+import { configStatus, csrfValid, deleteRefreshTokenByHash, getCookie, isInvalidGrant, json, loadRefreshTokenByHash, safeJsonBody, verifySession } from "./_oauth.js";
 
 async function refreshAccessToken(refreshToken) {
   const clientId = process.env.GOOGLE_CLIENT_ID || "";
@@ -24,16 +24,24 @@ async function refreshAccessToken(refreshToken) {
 
 export default async function handler(request, response) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  if (!csrfValid(request)) return json(response, 403, { error: "Cross-origin request blocked." });
   const status = configStatus();
   if (!status.oauthConfigured) return json(response, 503, { error: "Google OAuth server configuration is missing.", missing: status.missing });
   if (!status.storageConfigured) return json(response, 503, { error: "Persistent secure token storage is not configured.", missing: status.missing });
-  const body = parseBody(request);
-  const accountEmail = normalizeEmail(body.accountEmail);
-  if (!accountEmail) return json(response, 400, { error: "Account email is required." });
+  let body;
+  try {
+    body = safeJsonBody(request, 8 * 1024 * 1024);
+  } catch (error) {
+    return json(response, error.status === 400 ? 400 : 413, { error: error.message });
+  }
+  const accountHash = await verifySession(getCookie(request, "google_drive_session"));
+  if (!accountHash) return json(response, 401, { error: "Google Drive session is not authenticated." });
   if (!/^\/(files|about)(\?|\/|$)/.test(body.path || "") &&
       !/^\/upload\/drive\/v3\/files(\?|\/|$)/.test(body.path || "")) return json(response, 400, { error: "Invalid Drive API path." });
+  if (!["GET", "POST", "PATCH"].includes(body.method || "GET")) return json(response, 400, { error: "Invalid Drive API method." });
+  if (body.method === "GET" && body.body !== undefined) return json(response, 400, { error: "GET requests cannot include a body." });
   try {
-    const stored = await loadRefreshToken(accountEmail);
+    const stored = await loadRefreshTokenByHash(accountHash);
     if (!stored?.refreshToken) return json(response, 409, { reconnectRequired: true, error: "Google Drive authorization is not connected." });
     let accessToken;
     try {
@@ -41,7 +49,7 @@ export default async function handler(request, response) {
     } catch (error) {
       if (isInvalidGrant(error)) {
         try {
-          await deleteRefreshToken(accountEmail);
+          await deleteRefreshTokenByHash(accountHash);
         } catch {
           console.error("Could not delete an invalid Google Drive refresh token.");
         }
@@ -50,14 +58,18 @@ export default async function handler(request, response) {
       throw error;
     }
     const root = body.path.startsWith("/upload/") ? "https://www.googleapis.com" : "https://www.googleapis.com/drive/v3";
+    const contentType = body.headers?.["Content-Type"] || body.headers?.["content-type"] || "";
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
     const driveResponse = await fetch(`${root}${body.path}`, {
       method: body.method || "GET",
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        ...(body.headers || {})
+        ...(contentType ? { "Content-Type": contentType } : {})
       },
-      body: body.body === undefined ? undefined : body.body
-    });
+      body: body.body === undefined ? undefined : body.body,
+      signal: controller.signal
+    }).finally(() => clearTimeout(timeout));
     const text = await driveResponse.text();
     let data = null;
     if (text) {
@@ -66,7 +78,7 @@ export default async function handler(request, response) {
     if (!driveResponse.ok) {
       if (driveResponse.status === 401) {
         try {
-          await deleteRefreshToken(accountEmail);
+          await deleteRefreshTokenByHash(accountHash);
         } catch {
           console.error("Could not delete a revoked Google Drive refresh token.");
         }

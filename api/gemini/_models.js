@@ -1,5 +1,6 @@
 export const FREE_TIER_MODEL_IDS = Object.freeze([
   "gemini-helium",
+  "gemini-4-hydrogen",
   "gemini-3.8-flash",
   "gemini-3.6-flash",
   "gemini-3.5-flash-lite",
@@ -9,6 +10,7 @@ export const FREE_TIER_MODEL_IDS = Object.freeze([
 
 export const GEMINI_MODEL_CATALOG = Object.freeze([
   { id: "gemini-helium", name: "Gemini Helium" },
+  { id: "gemini-4-hydrogen", name: "Gemini Hydrogen" },
   { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
   { id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
   { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite" },

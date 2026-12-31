@@ -1,7 +1,23 @@
 import dns from "node:dns/promises";
+import { Agent, fetch as undiciFetch } from "undici";
 import { GEMINI_MODEL_CATALOG, generateGeminiContent, getGeminiModel, unsupportedGeminiModelError } from "./gemini/_models.js";
 
 const PRIVATE_HOSTS = new Set(["localhost", "localhost.localdomain", "0.0.0.0"]);
+const RATE_LIMIT = new Map();
+const RATE_LIMIT_WINDOW = 60_000;
+const RATE_LIMIT_MAX = 10;
+
+function rateLimited(request) {
+  const ip = String(request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip") || "unknown").split(",")[0].trim();
+  const now = Date.now();
+  const entry = RATE_LIMIT.get(ip);
+  if (!entry || now - entry.start >= RATE_LIMIT_WINDOW) {
+    RATE_LIMIT.set(ip, { start: now, count: 1 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > RATE_LIMIT_MAX;
+}
 
 export function isPrivateAddress(address) {
   if (!address) return true;
@@ -47,25 +63,37 @@ async function validatePublicUrl(rawUrl) {
   if (!addresses.length || addresses.some(({ address }) => isPrivateAddress(address))) {
     throw Object.assign(new Error("The resource resolved to a blocked private address."), { status: 400, code: "SSRF_BLOCKED" });
   }
-  return url;
+  return { url, addresses };
 }
 
-async function fetchSafely(rawUrl) {
-  let current = await validatePublicUrl(rawUrl);
+async function fetchSafely(rawUrl, sharedDeadline) {
+  let currentResult = await validatePublicUrl(rawUrl);
+  let current = currentResult.url;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     let response;
+    let dispatcher;
     try {
-      response = await fetch(current.toString(), {
+      const address = currentResult.addresses.find(item => !isPrivateAddress(item.address))?.address;
+      dispatcher = new Agent({
+        connect: {
+          lookup(hostname, options, callback) {
+            callback(null, address, address.includes(":") ? 6 : 4);
+          }
+        }
+      });
+      response = await undiciFetch(current.toString(), {
         redirect: "manual",
-        signal: controller.signal,
+        dispatcher,
+        signal: AbortSignal.any([sharedDeadline, controller.signal]),
         headers: {
           "User-Agent": "MyProjectResearchTracker/1.0 (+academic-resource-metadata)",
           "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.8"
         }
       });
     } catch (error) {
+      if (dispatcher) await dispatcher.close();
       if (error.name === "AbortError") {
         throw Object.assign(new Error("The resource timed out before it could be fetched."), { status: 504, code: "FETCH_TIMEOUT" });
       }
@@ -76,15 +104,40 @@ async function fetchSafely(rawUrl) {
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       if (!location) throw Object.assign(new Error("The resource returned an invalid redirect."), { status: 422, code: "INVALID_REDIRECT" });
-      current = await validatePublicUrl(new URL(location, current).toString());
+      await response.body.cancel();
+      await dispatcher.close();
+      currentResult = await validatePublicUrl(new URL(location, current).toString());
+      current = currentResult.url;
       continue;
     }
     if (!response.ok) {
       throw Object.assign(new Error(`The resource could not be accessed (${response.status}).`), { status: response.status === 404 ? 404 : 422, code: "RESOURCE_INACCESSIBLE" });
     }
-    return { response, finalUrl: current };
+    return { response, finalUrl: current, dispatcher };
   }
+
   throw Object.assign(new Error("Too many redirects were encountered."), { status: 422, code: "TOO_MANY_REDIRECTS" });
+}
+
+async function readLimited(response, limit, dispatcher) {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw Object.assign(new Error("The resource exceeds the extraction size limit."), { status: 413, code: "RESOURCE_TOO_LARGE" });
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks.map(chunk => Buffer.from(chunk)));
+  } finally {
+    await dispatcher.close();
+  }
 }
 
 function decodeHtml(value) {
@@ -170,6 +223,7 @@ function jsonResponse(body, status = 200) {
 
 export default async function handler(request) {
   if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
+  if (rateLimited(request)) return jsonResponse({ error: "Too many Gemini requests. Try again later.", code: "RATE_LIMITED" }, 429);
   let input;
   try {
     const text = await request.text();
@@ -190,9 +244,10 @@ export default async function handler(request) {
     return jsonResponse(unsupported, unsupported.status);
   }
 
+  const sharedDeadline = AbortSignal.timeout(30000);
   let fetched;
   try {
-    fetched = await fetchSafely(input.url);
+    fetched = await fetchSafely(input.url, sharedDeadline);
   } catch (error) {
     return jsonResponse({ error: error.message, code: error.code || "FETCH_FAILED" }, error.status || 422);
   }
@@ -201,9 +256,11 @@ export default async function handler(request) {
   let inlinePdf = null;
 
   if (contentType.includes("application/pdf")) {
-    const bytes = await fetched.response.arrayBuffer();
-    if (bytes.byteLength > 3 * 1024 * 1024) {
-      return jsonResponse({ error: "The PDF exceeds the 3 MB analysis limit.", code: "RESOURCE_TOO_LARGE" }, 413);
+    let bytes;
+    try {
+      bytes = await readLimited(fetched.response, 3 * 1024 * 1024, fetched.dispatcher);
+    } catch (error) {
+      return jsonResponse({ error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
     }
     inlinePdf = {
       mimeType: "application/pdf",
@@ -211,10 +268,13 @@ export default async function handler(request) {
     };
     promptContext = `URL: ${fetched.finalUrl.toString()}\\nDocument type: PDF.\\nNo text extraction was available. Use only the PDF content for bibliographic metadata.`;
   } else {
-    const text = await fetched.response.text();
-    if (text.length > 2 * 1024 * 1024) {
-      return jsonResponse({ error: "The resource exceeds the extraction size limit.", code: "RESOURCE_TOO_LARGE" }, 413);
+    let bytes;
+    try {
+      bytes = await readLimited(fetched.response, 2 * 1024 * 1024, fetched.dispatcher);
+    } catch (error) {
+      return jsonResponse({ error: error.message, code: error.code || "RESOURCE_TOO_LARGE" }, error.status || 413);
     }
+    const text = new TextDecoder().decode(bytes);
     const extracted = extractHtml(text, fetched.finalUrl);
     promptContext = JSON.stringify(extracted);
   }
@@ -223,14 +283,12 @@ export default async function handler(request) {
   const parts = inlinePdf
     ? [{ inlineData: inlinePdf }, { text: prompt }]
     : [{ text: prompt }];
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
   let geminiPayload;
   try {
     geminiPayload = await generateGeminiContent({
       apiKey,
       model,
-      signal: controller.signal,
+      signal: sharedDeadline,
       contents: [{ role: "user", parts }],
       generationConfig: {
           temperature: 0,
@@ -270,9 +328,7 @@ export default async function handler(request) {
     });
   } catch (error) {
     return jsonResponse({ error: error.message, code: error.code || "GEMINI_PROVIDER_ERROR" }, error.status || 502);
-  } finally {
-    clearTimeout(timeout);
-  }
+  } finally {}
 
   const text = geminiPayload.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("") || "";
   let parsed;
@@ -284,7 +340,7 @@ export default async function handler(request) {
   }
   try {
     const validated = validateMetadata(parsed);
-    validated.metadata.url = fetched.finalUrl.toString();
+    validated.metadata.url = input.url;
     return jsonResponse(validated);
   } catch (error) {
     return jsonResponse({ error: error.message, code: "INVALID_AI_RESPONSE" }, 502);

@@ -5,7 +5,8 @@ import {
   touchSyncState,
   markDeleted,
   buildSyncEnvelope,
-  mergeSyncStates
+  mergeSyncStates,
+  calculateSyncDelay
 } from "./sync.js";
 
 test("normalizes sync state without discarding existing application data", () => {
@@ -106,4 +107,11 @@ test("builds a versioned synchronization envelope", () => {
   assert.equal(envelope.version, 1);
   assert.equal(envelope.deviceId, "device-1");
   assert.equal(envelope.revision, 4);
+});
+
+test("schedules the next sync thirty minutes after the last success", () => {
+  const now = Date.parse("2027-01-01T01:00:00.000Z");
+  assert.equal(calculateSyncDelay("2027-01-01T00:40:00.000Z", now), 10 * 60 * 1000);
+  assert.equal(calculateSyncDelay("2027-01-01T00:20:00.000Z", now), 0);
+  assert.equal(calculateSyncDelay(null, now), 30 * 60 * 1000);
 });

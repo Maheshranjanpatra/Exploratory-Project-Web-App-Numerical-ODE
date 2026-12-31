@@ -1,14 +1,15 @@
-import { configStatus, deleteRefreshToken, json, loadRefreshToken, normalizeEmail, parseBody } from "./_oauth.js";
+import { clearSessionCookie, configStatus, csrfValid, deleteRefreshTokenByHash, deleteSession, getCookie, json, loadRefreshTokenByHash, verifySession } from "./_oauth.js";
 
 export default async function handler(request, response) {
   if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+  if (!csrfValid(request)) return json(response, 403, { error: "Cross-origin request blocked." });
   const status = configStatus();
-  const { accountEmail: rawEmail } = parseBody(request);
-  const accountEmail = normalizeEmail(rawEmail);
-  if (!accountEmail) return json(response, 400, { error: "Account email is required." });
+  const sessionCookie = getCookie(request, "google_drive_session");
+  const accountHash = await verifySession(sessionCookie);
+  if (!accountHash) return json(response, 401, { error: "Google Drive session is not authenticated." });
   if (!status.storageConfigured) return json(response, 503, { error: "Persistent secure token storage is not configured.", missing: status.missing });
   try {
-    const stored = await loadRefreshToken(accountEmail);
+    const stored = await loadRefreshTokenByHash(accountHash);
     if (stored?.refreshToken) {
       await fetch("https://oauth2.googleapis.com/revoke", {
         method: "POST",
@@ -16,7 +17,9 @@ export default async function handler(request, response) {
         body: new URLSearchParams({ token: stored.refreshToken })
       }).catch(() => null);
     }
-    await deleteRefreshToken(accountEmail);
+    await deleteRefreshTokenByHash(accountHash);
+    await deleteSession(sessionCookie);
+    clearSessionCookie(response);
     return json(response, 200, { success: true });
   } catch (error) {
     return json(response, 500, { error: "Google Drive token could not be removed from secure storage." });

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { configStatus, DRIVE_SCOPE, json, oauthConfig, redirect, signState } from "../_oauth.js";
+import { configStatus, DRIVE_SCOPE, getCookie, json, oauthConfig, redirect, signState, verifySession } from "../_oauth.js";
 
 export default async function handler(request, response) {
   if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
@@ -7,8 +7,13 @@ export default async function handler(request, response) {
   const status = configStatus();
   if (!status.oauthConfigured) return json(response, 503, { error: "Google OAuth server configuration is missing.", missing: status.missing });
   if (!status.storageConfigured) return json(response, 503, { error: "Persistent secure token storage is not configured.", missing: status.missing });
-  const accountEmail = String(request.query.accountEmail || "").trim();
-  const payload = { accountEmail, nonce: crypto.randomBytes(16).toString("hex"), exp: Date.now() + 10 * 60 * 1000 };
+  let accountHash = "";
+  try {
+    accountHash = await verifySession(getCookie(request, "google_drive_session")) || "";
+  } catch {
+    accountHash = "";
+  }
+  const payload = { accountHash, nonce: crypto.randomBytes(16).toString("hex"), exp: Date.now() + 10 * 60 * 1000 };
   const state = signState(payload);
   response.setHeader("Set-Cookie", `google_oauth_state=${state}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`);
   const params = new URLSearchParams({
