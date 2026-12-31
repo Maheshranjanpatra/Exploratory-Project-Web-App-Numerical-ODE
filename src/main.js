@@ -7,7 +7,7 @@ import {
 import {
   normalizeSyncState, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
 } from "./services/sync.js";
-import { analyzeResourceUrl, getGeminiStatus } from "./services/gemini.js";
+import { analyzeResourceUrl, getGeminiStatus, testGeminiConnection } from "./services/gemini.js";
 import "./styles.css";
 
 const DB_NAME = "my-project-research-tracker";
@@ -101,6 +101,7 @@ const defaults = {
     qwenUrl: import.meta.env.VITE_QWEN_PROJECT_URL || "",
     chatgptUrl: import.meta.env.VITE_CHATGPT_PROJECT_URL || "",
     geminiUrl: import.meta.env.VITE_GEMINI_PROJECT_URL || "",
+    geminiModel: "",
     reminderEnabled: false, reminderTime: "18:00", sidebarCollapsed: false
   }
 };
@@ -123,6 +124,9 @@ let completionCelebration = null;
 let syncTimer;
 let syncRunning = false;
 let googleDriveStatus = null;
+let geminiStatus = null;
+let geminiTestResult = null;
+let geminiStatusLoading = false;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -157,6 +161,7 @@ async function loadState() {
   if (!state.sync.deviceId) {
     state.sync.deviceId = crypto.randomUUID();
   }
+  if (typeof state.settings.geminiModel !== "string") state.settings.geminiModel = "";
 }
 
 async function persist({ touch = true } = {}) {
@@ -669,10 +674,24 @@ function renderSettings() {
     <form id="schedule-form" class="card settings-card wide"><p class="eyebrow">RESEARCH SCHEDULE</p><h2>Project dates and allocation</h2><p class="muted">Changing these values affects planned dates only. Completion history is preserved.</p><div class="form-grid"><label class="field"><span>Start date</span><input type="date" name="startDate" value="${esc(s.startDate)}" required></label><label class="field"><span>Main deadline</span><input type="date" name="deadline" value="${esc(s.deadline)}" required></label><label class="field"><span>Extension starts</span><input type="date" name="extensionStart" value="${esc(s.extensionStart)}" required></label><label class="field"><span>Extension ends</span><input type="date" name="extensionEnd" value="${esc(s.extensionEnd)}" required></label></div><label class="field"><span>Base allocation per milestone (calendar days)</span><input type="number" name="allocation" min="1" max="365" value="${Number(s.allocation)}" required></label><button class="button button-primary">Save schedule</button></form>
     <form id="shortcuts-form" class="card settings-card wide"><p class="eyebrow">AI SHORTCUTS</p><h2>Existing project conversations</h2><p class="muted">These are links only; no conversation URLs are invented or API integrations implied.</p>${[["qwenUrl", "Qwen project URL"], ["chatgptUrl", "ChatGPT project URL"], ["geminiUrl", "Gemini project URL"]].map(([key, label]) => `<label class="field"><span>${label}</span><input name="${key}" type="url" value="${esc(s[key])}" placeholder="https://"></label>`).join("")}<button class="button button-primary">Save links</button></form>
     <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured && storageConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured && storageConfigured ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Google OAuth or persistent secure token storage is not configured on the Vercel server."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && (!driveConfigured || !storageConfigured)) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
-    <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><div id="gemini-status" role="status" class="integration-status"><span>Server configuration</span><span class="status-pill status-neutral">Checking...</span></div><p class="muted">The Gemini API key is verified only by the secure server endpoint and is never returned to this page.</p></section>
+    <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><label class="field"><span>Free-tier Gemini model</span><select id="gemini-model" aria-describedby="gemini-model-help" ${geminiStatusLoading || !geminiStatus?.catalog?.length ? "disabled" : ""}><option value="">${geminiStatusLoading || !geminiStatus ? "Loading available models..." : "No model catalogue available"}</option>${(geminiStatus?.catalog || []).map(model => `<option value="${esc(model.id)}" ${s.geminiModel === model.id ? "selected" : ""} ${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? "disabled" : ""}>${esc(model.name)} — ${esc(model.id)}${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? " (not available to this API key)" : ""}</option>`).join("")}${s.geminiModel && !geminiStatus?.catalog?.some(model => model.id === s.geminiModel) ? `<option value="${esc(s.geminiModel)}" selected>${esc(s.geminiModel)} (unsupported; choose another)</option>` : ""}</select></label><p class="muted" id="gemini-model-help">Model choice is saved with your local application settings. A model may still be unavailable for your account or region.</p><div id="gemini-status" role="status" class="integration-status"><span>API configuration</span><span class="status-pill status-neutral">${geminiStatusLoading || !geminiStatus ? "Checking..." : esc(geminiStatusLabel(geminiStatus.connectionStatus))}</span></div><div class="button-row"><button class="button button-secondary" type="button" data-action="test-gemini" ${geminiStatusLoading || !s.geminiModel || geminiTestResult?.testing ? "disabled" : ""}>${geminiTestResult?.testing ? "Testing..." : "Test connection"}</button></div><p id="gemini-test-result" class="${geminiTestResult ? `gemini-test-result ${geminiTestResult.success ? "status-success" : "status-warning"}` : "muted"}" role="status">${geminiTestResult ? esc(geminiTestResult.message) : "The connection test makes a small, real request to Gemini. The API key remains on the server and is never returned to this page."}</p></section>
     <section class="card settings-card wide"><p class="eyebrow">REMINDERS</p><h2>Daily reminder</h2><label class="check-setting"><input id="reminder-enabled" type="checkbox" ${s.reminderEnabled ? "checked" : ""}> Enable an in-app daily reminder</label><label class="field"><span>Reminder time</span><input id="reminder-time" type="time" value="${esc(s.reminderTime)}"></label><button class="button button-secondary" data-action="save-reminder">Save reminder</button><p class="muted">Reminder display is local to this open app; browser notifications are not configured in this build.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">DATA MANAGEMENT</p><h2>Your data stays yours</h2><p class="muted">Export a versioned JSON backup or replace this device's data from a validated backup. No credentials are included.</p><div class="button-row"><button class="button button-secondary" data-action="export">Export all data</button><label class="button button-secondary file-button">Import backup<input type="file" id="import-file" accept="application/json,.json" hidden></label><button class="button button-danger-quiet" data-action="clear-data">Clear local data</button></div><p class="privacy-note">Stored on this device using IndexedDB. This app does not use accounts, advertising or analytics. Deleting browser site data also deletes local research data.</p></section>
     <section class="card settings-card wide about-card"><p class="eyebrow">ABOUT</p><h2>My Project</h2><p>Personal research tracker · Version 1.0.0</p><p class="muted">Research title: Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.</p><p>Browser origin storage (estimate): <strong id="storage-usage">Measuring…</strong></p><p class="muted">Research data is stored locally in this browser profile. It is not sent to a service unless you configure an external conversation shortcut and open it yourself.</p></section></div>`;
+}
+
+function geminiStatusLabel(status) {
+  return ({
+    missing_api_key: "API key missing",
+    invalid_api_key: "Invalid API key",
+    unsupported_model: "Unsupported model",
+    model_unavailable: "Model unavailable for this key or region",
+    network_error: "Network error checking models",
+    status_unavailable: "Could not verify API status",
+    quota_exceeded: "Gemini quota or rate limit exceeded",
+    ready_to_test: "Model is listed; run a live connection test",
+    connected: "Connection test succeeded"
+  })[status] || "Not checked";
 }
 
 function renderPage() {
@@ -693,14 +712,99 @@ function formKey(form) {
 }
 
 async function updateGeminiStatus() {
-  const node = document.querySelector("#gemini-status");
-  if (!node) return;
+  const select = document.querySelector("#gemini-model");
+  if (!select || geminiStatusLoading ||
+      (geminiStatus && geminiStatus.selectedModel === state.settings.geminiModel)) return;
+  const requestedModel = state.settings.geminiModel;
+  geminiStatusLoading = true;
+  if (geminiTestResult?.testing) geminiTestResult = null;
+  renderGeminiStatus();
   try {
-    const status = await getGeminiStatus();
-    node.innerHTML = `<span>Server configuration</span><span class="status-pill ${status.available ? "status-success" : "status-warning"}">${status.available ? "Available" : "Not configured"}</span>`;
+    const status = await getGeminiStatus(requestedModel);
+    if (requestedModel !== state.settings.geminiModel) return;
+    if (!requestedModel && status.defaultModel) {
+      state.settings.geminiModel = status.defaultModel;
+      persist({ touch: false });
+      geminiStatus = status;
+      geminiStatusLoading = false;
+      await updateGeminiStatus();
+      return;
+    }
+    geminiStatus = status;
   } catch (error) {
-    node.innerHTML = `<span>Server configuration</span><span class="status-pill status-warning">Status unavailable</span>`;
+    if (requestedModel === state.settings.geminiModel) {
+      geminiStatus = {
+        selectedModel: requestedModel,
+        connectionStatus: "status_unavailable",
+        catalog: [],
+        availableModelIds: null,
+        statusError: error.message
+      };
+    }
+  } finally {
+    geminiStatusLoading = false;
+    renderGeminiStatus();
+    if (requestedModel !== state.settings.geminiModel) updateGeminiStatus();
   }
+}
+
+function renderGeminiStatus() {
+  const select = document.querySelector("#gemini-model");
+  if (select) {
+    const catalog = geminiStatus?.catalog || [];
+    select.innerHTML = `${geminiStatusLoading || !geminiStatus ? '<option value="">Loading available models...</option>' : catalog.length ? "" : '<option value="">No model catalogue available</option>'}${catalog.map(model => `<option value="${esc(model.id)}" ${state.settings.geminiModel === model.id ? "selected" : ""} ${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? "disabled" : ""}>${esc(model.name)} — ${esc(model.id)}${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? " (not available to this API key)" : ""}</option>`).join("")}${state.settings.geminiModel && !catalog.some(model => model.id === state.settings.geminiModel) ? `<option value="${esc(state.settings.geminiModel)}" selected>${esc(state.settings.geminiModel)} (unsupported; choose another)</option>` : ""}`;
+    select.disabled = geminiStatusLoading || !catalog.length;
+  }
+  const node = document.querySelector("#gemini-status");
+  if (node) {
+    const current = geminiStatus;
+    const label = geminiStatusLoading || !current ? "Checking..." : geminiStatusLabel(current.connectionStatus);
+    const positive = current?.connectionStatus === "ready_to_test" || current?.connectionStatus === "connected";
+    node.innerHTML = `<span>API configuration</span><span class="status-pill ${positive ? "status-success" : current?.connectionStatus === "missing_api_key" || current?.connectionStatus === "invalid_api_key" || current?.connectionStatus === "model_unavailable" || current?.connectionStatus === "unsupported_model" ? "status-warning" : "status-neutral"}">${esc(label)}</span>`;
+  }
+  const result = document.querySelector("#gemini-test-result");
+  if (result && geminiTestResult && !geminiTestResult.testing) {
+    result.textContent = geminiTestResult.message;
+    result.className = `gemini-test-result ${geminiTestResult.success ? "status-success" : "status-warning"}`;
+  }
+  const testButton = document.querySelector('[data-action="test-gemini"]');
+  if (testButton) {
+    testButton.disabled = geminiStatusLoading || !state.settings.geminiModel || Boolean(geminiTestResult?.testing);
+    testButton.textContent = geminiTestResult?.testing ? "Testing..." : "Test connection";
+  }
+}
+
+async function runGeminiConnectionTest(button) {
+  const model = state.settings.geminiModel;
+  geminiTestResult = { testing: true, success: false, message: "Sending a small live request to Gemini..." };
+  button.disabled = true;
+  button.textContent = "Testing...";
+  renderGeminiStatus();
+  try {
+    await testGeminiConnection(model);
+    geminiTestResult = { success: true, message: `Gemini accepted a live test request using ${model}.` };
+    toast("Gemini connection test succeeded.");
+  } catch (error) {
+    const code = error.message.match(/\((GEMINI_[A-Z_]+)\)/)?.[1];
+    const messages = {
+      GEMINI_MISSING_API_KEY: "Gemini API key is not configured on the server.",
+      GEMINI_INVALID_API_KEY: "Google rejected the Gemini API key.",
+      GEMINI_UNSUPPORTED_MODEL: "This model is not in the server's supported model allowlist.",
+      GEMINI_MODEL_UNAVAILABLE: "This model is unavailable for this API key or region.",
+      GEMINI_QUOTA: "Gemini quota or rate limit was exceeded.",
+      GEMINI_NETWORK_ERROR: "The server could not reach Gemini.",
+      GEMINI_TIMEOUT: "The Gemini connection test timed out."
+    };
+    geminiTestResult = { success: false, message: messages[code] || error.message };
+    if (code === "GEMINI_INVALID_API_KEY") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "invalid_api_key" };
+    } else if (code === "GEMINI_MODEL_UNAVAILABLE") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "model_unavailable" };
+    }
+  }
+  renderGeminiStatus();
+  const testButton = document.querySelector('[data-action="test-gemini"]');
+  if (testButton) testButton.disabled = !model;
 }
 
 function render({ animatePage = false } = {}) {
@@ -970,6 +1074,7 @@ function validateBackup(data) {
       !["#3157D5","#6557C8","#239E9A","#D94B55"].includes(importedSettings.accent.toUpperCase()) ||
       !["name", "registration", "qwenUrl", "chatgptUrl", "geminiUrl", "reminderTime"].every(key => typeof importedSettings[key] === "string") ||
       typeof importedSettings.reminderEnabled !== "boolean" ||
+      (Object.hasOwn(importedSettings, "geminiModel") && typeof importedSettings.geminiModel !== "string") ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(importedSettings.reminderTime) ||
       importedSettings.startDate > importedSettings.deadline ||
       importedSettings.extensionStart > importedSettings.extensionEnd ||
@@ -1028,6 +1133,9 @@ document.addEventListener("click", async event => {
     case "sync-now":
       await syncNow({ source: "manual" });
       break;
+    case "test-gemini":
+      await runGeminiConnectionTest(button);
+      break;
     case "connect-drive":
       await beginGoogleDriveConnection();
       break;
@@ -1047,7 +1155,7 @@ document.addEventListener("click", async event => {
       const status = form.querySelector("#ai-analysis-status");
       if (status) status.textContent = "Fetching and analyzing the resource. This may take a moment.";
       try {
-        const result = await analyzeResourceUrl(url);
+        const result = await analyzeResourceUrl(url, state.settings.geminiModel);
         const metadata = result.metadata;
         const setField = (name, value) => {
           const field = form.elements.namedItem(name);
@@ -1273,6 +1381,14 @@ async function replaceState(nextState) {
 
 document.addEventListener("change", async event => {
   const target = event.target;
+  if (target.matches("#gemini-model")) {
+    state.settings.geminiModel = target.value;
+    geminiStatus = null;
+    geminiTestResult = null;
+    persist({ touch: false });
+    updateGeminiStatus();
+    return;
+  }
   if (target.matches('[data-action="toggle-task"]')) {
     const id = target.dataset.id;
     const milestone = ROADMAP.find(item => item.subtasks.some(subtask => subtask.tasks.some(task => task.id === id)));

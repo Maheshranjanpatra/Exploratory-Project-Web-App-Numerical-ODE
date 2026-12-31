@@ -24,25 +24,49 @@ export function oauthConfig() {
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
     redirectUri: process.env.GOOGLE_REDIRECT_URI || "",
     stateSecret: process.env.OAUTH_STATE_SECRET || "",
-    encryptionKey: process.env.TOKEN_ENCRYPTION_KEY || "",
-    blobToken: process.env.BLOB_READ_WRITE_TOKEN || ""
+    encryptionKey: process.env.TOKEN_ENCRYPTION_KEY || ""
   };
+}
+
+export function hasBlobCredentials(env = process.env) {
+  if (env.VERCEL_OIDC_TOKEN && env.BLOB_STORE_ID) return true;
+  const deployedEnvironment = env.VERCEL_ENV === "production" || env.VERCEL_ENV === "preview";
+  return !deployedEnvironment && Boolean(env.BLOB_READ_WRITE_TOKEN);
 }
 
 export function configStatus() {
   const config = oauthConfig();
+  const blobCredentialsConfigured = hasBlobCredentials();
   return {
     oauthConfigured: Boolean(config.clientId && config.clientSecret && config.redirectUri && config.stateSecret),
-    storageConfigured: Boolean(config.encryptionKey && config.blobToken),
+    storageConfigured: Boolean(config.encryptionKey && blobCredentialsConfigured),
     missing: [
       !config.clientId && "GOOGLE_CLIENT_ID",
       !config.clientSecret && "GOOGLE_CLIENT_SECRET",
       !config.redirectUri && "GOOGLE_REDIRECT_URI",
       !config.stateSecret && "OAUTH_STATE_SECRET",
       !config.encryptionKey && "TOKEN_ENCRYPTION_KEY",
-      !config.blobToken && "BLOB_READ_WRITE_TOKEN"
+      !blobCredentialsConfigured && (process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview"
+        ? "Connect a Vercel Blob store to this Vercel project (OIDC)"
+        : "Set BLOB_READ_WRITE_TOKEN locally for the private Vercel Blob store")
     ].filter(Boolean)
   };
+}
+
+function ensureBlobCredentials() {
+  if (!hasBlobCredentials()) {
+    throw new Error(process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview"
+      ? "Vercel Blob is not connected to this Vercel project. Connect a private Blob store for this environment."
+      : "Vercel Blob credentials are missing. Set a local BLOB_READ_WRITE_TOKEN for the private Blob store.");
+  }
+}
+
+function blobFailure(error) {
+  const code = error?.code || error?.name || "";
+  if (/notfound|store.?not.?found|token.?invalid|unauthorized|forbidden|access/i.test(code)) {
+    return new Error("Vercel Blob could not access the connected store. Check that the private Blob store is connected to this project and environment.");
+  }
+  return new Error("Vercel Blob token storage failed. Check the connected private Blob store and its availability.");
 }
 
 export function normalizeEmail(value) {
@@ -58,7 +82,7 @@ export function encryptionKey() {
   const config = oauthConfig();
   if (!config.encryptionKey) throw new Error("TOKEN_ENCRYPTION_KEY is not configured.");
   const key = Buffer.from(config.encryptionKey, "base64");
-  if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must be a base32-byte base64 value.");
+  if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes.");
   return key;
 }
 
@@ -80,35 +104,44 @@ export function decrypt(value) {
 }
 
 export async function storeRefreshToken(accountEmail, payload) {
-  const config = oauthConfig();
-  if (!config.blobToken) throw new Error("BLOB_READ_WRITE_TOKEN is not configured.");
-  await put(accountPath(accountEmail), encrypt(payload), {
-    access: "private",
-    addRandomSuffix: false,
-    token: config.blobToken,
-    contentType: "application/octet-stream"
-  });
+  ensureBlobCredentials();
+  try {
+    await put(accountPath(accountEmail), encrypt(payload), {
+      access: "private",
+      addRandomSuffix: false,
+      contentType: "application/octet-stream"
+    });
+  } catch (error) {
+    throw blobFailure(error);
+  }
 }
 
 export async function loadRefreshToken(accountEmail) {
-  const config = oauthConfig();
-  if (!config.blobToken) throw new Error("BLOB_READ_WRITE_TOKEN is not configured.");
+  ensureBlobCredentials();
   let metadata;
   try {
-    metadata = await head(accountPath(accountEmail), { token: config.blobToken });
+    metadata = await head(accountPath(accountEmail));
   } catch (error) {
     if (error?.status === 404 || error?.statusCode === 404) return null;
-    throw error;
+    throw blobFailure(error);
   }
-  const response = await fetch(metadata.downloadUrl);
-  if (!response.ok) throw new Error("Could not read encrypted Google Drive token.");
-  return decrypt(await response.text());
+  try {
+    const response = await fetch(metadata.downloadUrl);
+    if (!response.ok) throw new Error("Private Blob download failed.");
+    return decrypt(await response.text());
+  } catch {
+    throw new Error("Vercel Blob could not read the encrypted token from the connected private store.");
+  }
 }
 
 export async function deleteRefreshToken(accountEmail) {
-  const config = oauthConfig();
-  if (!config.blobToken) return;
-  await del(accountPath(accountEmail), { token: config.blobToken });
+  ensureBlobCredentials();
+  try {
+    await del(accountPath(accountEmail));
+  } catch (error) {
+    if (error?.status === 404 || error?.statusCode === 404) return;
+    throw blobFailure(error);
+  }
 }
 
 export function signState(payload) {

@@ -6,12 +6,14 @@
     { "source": "/api/google-drive/proxy", "destination": "/api/google-drive/proxy" },
     { "source": "/api/google-drive/disconnect", "destination": "/api/google-drive/disconnect" },
     { "source": "/api/gemini/status", "destination": "/api/gemini/status" },
+    { "source": "/api/gemini/test", "destination": "/api/gemini/connection" },
     { "source": "/api/gemini", "destination": "/api/gemini" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "functions": {
     "api/gemini.js": { "maxDuration": 30 },
     "api/gemini/status.js": { "maxDuration": 10 },
+    "api/gemini/connection.js": { "maxDuration": 20 },
     "api/google-drive/oauth/start.js": { "maxDuration": 10 },
     "api/google-drive/oauth/callback.js": { "maxDuration": 20 },
     "api/google-drive/status.js": { "maxDuration": 10 },

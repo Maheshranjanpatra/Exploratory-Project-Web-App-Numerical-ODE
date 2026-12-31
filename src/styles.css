@@ -441,6 +441,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .accent-option:has(input:checked) { border-color: var(--swatch); background: color-mix(in srgb, var(--swatch) 8%, var(--surface)); color: var(--text); font-weight: 700; }
 .accent-option:has(input:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); }
 .integration-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; font-size: 12px; font-weight: 700; }
+.gemini-test-result { margin: 10px 0 0; font-size: 12px; }
+.gemini-test-result.status-success { color: var(--success); }
+.gemini-test-result.status-warning { color: var(--error); }
 .integration-status + p + .integration-status > span:first-child { color: var(--ai); }
 .check-setting { display: flex; align-items: center; gap: 9px; margin: 0 0 12px; font-size: 12px; }
 .check-setting input { accent-color: var(--accent); }
@@ -558,8 +561,9 @@ body:has(.completion-dialog[open]) { overflow: hidden; }
   .resource-ai-url .button { width: 100%; }
   .sidebar { z-index: 40; width: min(285px, 84vw); transform: translateX(-105%); visibility: hidden; transition: transform .32s cubic-bezier(.22,.75,.24,1), visibility .32s, background-color .28s ease, border-color .25s ease; box-shadow: var(--shadow-hover); }
   .drawer-open .sidebar { transform: translateX(0); visibility: visible; }
-  .drawer-scrim { position: fixed; inset: 0; z-index: 30; display: block; border: 0; background: rgb(5 10 20 / 40%); opacity: 0; visibility: hidden; transition: opacity .32s ease, visibility .32s; }
-  .drawer-open .drawer-scrim { opacity: 1; visibility: visible; }
+  .drawer-scrim { position: fixed; inset: 0; z-index: 30; display: block; border: 0; background: rgb(5 10 20 / 40%); opacity: 0; visibility: hidden; backdrop-filter: blur(0); transition: opacity .32s ease, visibility .32s, backdrop-filter .32s ease; }
+  .drawer-open .drawer-scrim { opacity: 1; visibility: visible; backdrop-filter: blur(4px); }
+  .drawer-open .bottom-nav { opacity: 0; visibility: hidden; pointer-events: none; }
   .main { margin-left: 0; }
   .mobile-menu { display: inline-grid; margin-left: -8px; }
   .topbar { height: 58px; justify-content: flex-start; gap: 9px; padding-right: max(17px, env(safe-area-inset-right)); padding-left: max(17px, env(safe-area-inset-left)); }

@@ -1,4 +1,5 @@
 import dns from "node:dns/promises";
+import { GEMINI_MODEL_CATALOG, generateGeminiContent, getGeminiModel, unsupportedGeminiModelError } from "./gemini/_models.js";
 
 const PRIVATE_HOSTS = new Set(["localhost", "localhost.localdomain", "0.0.0.0"]);
 
@@ -180,9 +181,13 @@ export default async function handler(request) {
   if (!input.url || typeof input.url !== "string") return jsonResponse({ error: "A resource URL is required.", code: "INVALID_URL" }, 400);
 
   const apiKey = process.env.GEMINI_API_KEY;
-  const model = process.env.GEMINI_MODEL;
-  if (!apiKey || !model) {
-    return jsonResponse({ error: "Gemini analysis is not configured on this deployment.", code: "GEMINI_NOT_CONFIGURED" }, 503);
+  if (!apiKey) return jsonResponse({ error: "GEMINI_API_KEY is not configured on this deployment.", code: "GEMINI_MISSING_API_KEY" }, 503);
+  const model = typeof input.model === "string" && input.model
+    ? input.model
+    : GEMINI_MODEL_CATALOG[0].id;
+  if (!getGeminiModel(model)) {
+    const unsupported = unsupportedGeminiModelError();
+    return jsonResponse(unsupported, unsupported.status);
   }
 
   let fetched;
@@ -220,15 +225,14 @@ export default async function handler(request) {
     : [{ text: prompt }];
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
-  let geminiResponse;
+  let geminiPayload;
   try {
-    geminiResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    geminiPayload = await generateGeminiContent({
+      apiKey,
+      model,
       signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
+      contents: [{ role: "user", parts }],
+      generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
           responseSchema: {
@@ -262,22 +266,14 @@ export default async function handler(request) {
             },
             required: ["metadata", "verification"]
           }
-        }
-      })
+      }
     });
   } catch (error) {
-    if (error.name === "AbortError") return jsonResponse({ error: "Gemini analysis timed out.", code: "GEMINI_TIMEOUT" }, 504);
-    return jsonResponse({ error: "Gemini analysis could not be started.", code: "GEMINI_REQUEST_FAILED" }, 502);
+    return jsonResponse({ error: error.message, code: error.code || "GEMINI_PROVIDER_ERROR" }, error.status || 502);
   } finally {
     clearTimeout(timeout);
   }
 
-  if (!geminiResponse.ok) {
-    if (geminiResponse.status === 429) return jsonResponse({ error: "Gemini quota or rate limit reached. Try again later.", code: "GEMINI_QUOTA" }, 429);
-    if (geminiResponse.status === 401 || geminiResponse.status === 403) return jsonResponse({ error: "Gemini credentials were rejected.", code: "GEMINI_AUTH" }, 502);
-    return jsonResponse({ error: "Gemini returned an provider error.", code: "GEMINI_PROVIDER_ERROR" }, 502);
-  }
-  const geminiPayload = await geminiResponse.json();
   const text = geminiPayload.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("") || "";
   let parsed;
   try {
