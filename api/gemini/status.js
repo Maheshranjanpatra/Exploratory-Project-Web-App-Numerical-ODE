@@ -9,7 +9,7 @@ function response(body, status = 200) {
 
 export default async function handler(request) {
   if (request.method !== "GET") return response({ error: "Method not allowed." }, 405);
-  const selectedModel = new URL(request.url).searchParams.get("model") || "";
+  const selectedModel = new URL(request.url, "http://localhost").searchParams.get("model") || "";
   const apiKey = process.env.GEMINI_API_KEY;
   const modelIsAllowed = Boolean(getGeminiModel(selectedModel));
   const base = {
