@@ -1,3 +1,11 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/api/gemini/status", "destination": "/api/gemini/status" },
+    { "source": "/api/gemini", "destination": "/api/gemini" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "functions": {
+    "api/gemini.js": { "maxDuration": 30 },
+    "api/gemini/status.js": { "maxDuration": 10 }
+  }
 }

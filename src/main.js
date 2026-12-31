@@ -1,5 +1,14 @@
 import { ROADMAP, TASKS } from "./data/roadmap.js";
 import { calculateSchedule } from "./services/schedule.js";
+import {
+  isGoogleDriveConfigured, authorizeGoogleDrive, revokeGoogleDriveAccess,
+  ensureValidToken, ensureDedicatedFolder, getGoogleAccount, findSyncFile,
+  downloadSyncFile, uploadSyncFile, isAuthorized
+} from "./services/google-drive.js";
+import {
+  normalizeSyncState, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
+} from "./services/sync.js";
+import { analyzeResourceUrl, getGeminiStatus } from "./services/gemini.js";
 import "./styles.css";
 
 const DB_NAME = "my-project-research-tracker";
@@ -56,6 +65,24 @@ const navItems = [
 ];
 const defaults = {
   version: 1,
+  revision: 0,
+  updatedAt: new Date().toISOString(),
+  sync: {
+    connected: false,
+    accountEmail: null,
+    accountName: null,
+    folderId: null,
+    folderName: null,
+    folderUrl: null,
+    fileId: null,
+    lastSuccessfulSync: null,
+    lastError: null,
+    syncing: false,
+    queued: false,
+    pendingConflict: null,
+    deleted: {},
+    deviceId: null
+  },
   tasks: Object.fromEntries(TASKS.map(task => [task.id, false])),
   activeMilestone: "m1",
   completions: {},
@@ -91,6 +118,8 @@ let drawerOpen = false;
 let persistTimer;
 let pageTransitionTimer;
 let completionCelebration = null;
+let syncTimer;
+let syncRunning = false;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -116,10 +145,16 @@ async function loadState() {
       tasks: { ...defaults.tasks, ...(stored.tasks || {}) }
     };
   }
+  normalizeSyncState(state);
+  if (!state.sync.deviceId) {
+    state.sync.deviceId = crypto.randomUUID();
+  }
 }
 
-async function persist() {
+async function persist({ touch = true } = {}) {
   clearTimeout(persistTimer);
+  if (touch) touchSyncState(state);
+  scheduleAutoSync();
   persistTimer = setTimeout(async () => {
     try {
       const db = await openDatabase();
@@ -134,6 +169,117 @@ async function persist() {
       toast(`Could not save your data: ${error.message}`, "error", { label: "Retry save", run: persist });
     }
   }, 80);
+}
+
+function scheduleAutoSync() {
+  if (!state.sync?.connected || !navigator.onLine || !isAuthorized()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow({ source: "automatic" }), 3500);
+}
+
+async function syncNow({ source = "manual" } = {}) {
+  if (syncRunning) return { duplicate: true };
+  syncRunning = true;
+  state.sync.syncing = true;
+  state.sync.lastError = null;
+  persist({ touch: false });
+  render();
+  try {
+    if (!navigator.onLine) {
+      state.sync.queued = true;
+      state.sync.lastError = "Offline: changes are queued for synchronization.";
+      persist({ touch: false });
+      return { queued: true };
+    }
+    await ensureValidToken();
+    const folder = state.sync.folderId
+      ? { id: state.sync.folderId, name: state.sync.folderName || "Research Tracker", webViewLink: state.sync.folderUrl }
+      : await ensureDedicatedFolder();
+    state.sync.folderId = folder.id;
+    state.sync.folderName = folder.name || "Research Tracker";
+    state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
+    state.sync.connected = true;
+
+    const remoteFile = state.sync.fileId ? await findSyncFile(folder.id) : await findSyncFile(folder.id);
+    let remoteEnvelope = null;
+    if (remoteFile) {
+      state.sync.fileId = remoteFile.id;
+      remoteEnvelope = await downloadSyncFile(remoteFile);
+    }
+
+    if (remoteEnvelope?.format === "my-project-sync" && remoteEnvelope.state) {
+      state = mergeSyncStates(state, remoteEnvelope);
+      normalizeSyncState(state);
+      state.sync.connected = true;
+      state.sync.accountEmail = state.sync.accountEmail;
+      state.sync.folderId = folder.id;
+      state.sync.folderName = folder.name || "Research Tracker";
+      state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
+      state.sync.fileId = remoteFile.id;
+    } else if (remoteFile) {
+      throw new Error("The remote Google Drive backup is not a valid My Project synchronization file.");
+    }
+
+    const envelope = buildSyncEnvelope(state, state.sync.deviceId);
+    const uploaded = await uploadSyncFile(folder.id, envelope, remoteFile);
+    state.sync.fileId = uploaded.id;
+    state.sync.lastSuccessfulSync = new Date().toISOString();
+    state.sync.lastError = null;
+    state.sync.queued = false;
+    state.sync.syncing = false;
+    persist({ touch: false });
+    toast(source === "automatic" ? "Research data synchronized with Google Drive." : "Google Drive synchronization complete.", "celebration");
+    return { success: true };
+  } catch (error) {
+    state.sync.lastError = error.message;
+    state.sync.queued = navigator.onLine ? false : true;
+    state.sync.syncing = false;
+    persist({ touch: false });
+    toast(`Google Drive sync failed: ${error.message}`, "error");
+    return { success: false, error: error.message };
+  } finally {
+    syncRunning = false;
+    state.sync.syncing = false;
+    render();
+  }
+}
+
+async function connectGoogleDrive() {
+  try {
+    await authorizeGoogleDrive({ prompt: "" });
+    const account = await getGoogleAccount();
+    const folder = await ensureDedicatedFolder();
+    state.sync.connected = true;
+    state.sync.accountEmail = account.email;
+    state.sync.accountName = account.name;
+    state.sync.folderId = folder.id;
+    state.sync.folderName = folder.name || "Research Tracker";
+    state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
+    state.sync.lastError = null;
+    persist({ touch: false });
+    toast(`Google Drive connected to ${account.email || "your account"}.`);
+    await syncNow({ source: "connection" });
+  } catch (error) {
+    state.sync.connected = false;
+    state.sync.lastError = error.message;
+    persist({ touch: false });
+    toast(error.message, "error");
+  }
+}
+
+function disconnectGoogleDrive() {
+  revokeGoogleDriveAccess();
+  state.sync.connected = false;
+  state.sync.accountEmail = null;
+  state.sync.accountName = null;
+  state.sync.folderId = null;
+  state.sync.folderName = null;
+  state.sync.folderUrl = null;
+  state.sync.fileId = null;
+  state.sync.queued = false;
+  state.sync.lastError = null;
+  persist({ touch: false });
+  toast("Google Drive disconnected. Local research data was kept.");
 }
 
 const icon = (name, className = "") =>
@@ -314,7 +460,10 @@ function renderDashboard() {
   const overall = pct(count, TASKS.length);
   const plan = schedulePlan().find(item => item.milestone.id === current.id);
   const daysLeft = daysUntil(plan.due) + 1;
-  return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.")}
+  const syncLabel = state.sync?.syncing ? "Syncing..." : state.sync?.lastSuccessfulSync
+    ? `Synced ${timestampLabel(state.sync.lastSuccessfulSync)}`
+    : state.sync?.queued ? "Offline changes queued" : "Not synced yet";
+  return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.", `<div class="sync-header"><button class="button ${state.sync?.syncing ? "button-secondary" : "button-primary"}" data-action="sync-now" ${state.sync?.syncing ? "disabled" : ""}>${icon("reports")} ${state.sync?.syncing ? "Syncing..." : "Sync now"}</button><small>${esc(syncLabel)}</small></div>`)}
     <div class="dashboard-grid">
       <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" style="--progress:${overall}%"><b>${overall}%</b></span></div><div class="progress-meta"><b>${count} completed</b><span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress")}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
       <article class="card current-card"><div class="card-top"><div><p class="eyebrow">CURRENT MILESTONE · ${current.order} OF 6</p><h2>${esc(current.title)}</h2></div><span class="status-pill">${esc(scheduleStatus(current))}</span></div><p class="muted">${esc(current.objective)}</p><div class="progress-meta"><b>${doneCount(items)} / ${items.length} tasks</b><span>${pct(doneCount(items), items.length)}%</span></div>${progressBar(pct(doneCount(items), items.length), "Current milestone progress")}<div class="current-facts"><span>${icon("calendar")} ${plan.allocation} allocated days</span><span>${icon("clock")} ${daysUntil(plan.start) > 0 ? `Starts ${dateLabel(dayKey(plan.start))}` : daysLeft > 0 ? `${daysLeft} days left` : "Allocation elapsed"}</span></div><button class="text-button" data-page="tasks">Continue this milestone ${icon("arrow")}</button></article>
@@ -420,7 +569,7 @@ function renderResources() {
 
 function resourceForm(types) {
   const item = state.resources.find(row => row.id === editingResource);
-  return `<form class="editor-card card" id="resource-form" data-key="${esc(editingResource)}"><div class="card-top"><div><p class="eyebrow">${item ? "EDIT RESOURCE" : "ADD A RESOURCE"}</p><h2>Reference details</h2></div><button type="button" class="icon-button" data-action="cancel-resource" aria-label="Close form">${icon("close")}</button></div><label class="field"><span>Title *</span><input name="title" required maxlength="200" value="${esc(item?.title || "")}"></label><div class="form-grid"><label class="field"><span>Resource type *</span><select name="type">${types.map(type => `<option ${item?.type === type ? "selected" : ""}>${type}</option>`).join("")}</select></label><label class="field"><span>Author or creator</span><input name="author" maxlength="160" value="${esc(item?.author || "")}"></label></div><label class="field"><span>URL</span><input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(item?.url || "")}"></label><label class="field"><span>Description or notes</span><textarea name="notes" rows="3" maxlength="2000">${esc(item?.notes || "")}</textarea></label><label class="field"><span>Tags (comma separated)</span><input name="tags" value="${esc((item?.tags || []).join(", "))}"></label><div class="button-row"><button class="button button-primary">Save resource</button>${item ? `<button type="button" class="button button-danger-quiet" data-action="delete-resource" data-id="${item.id}">Delete</button>` : ""}</div></form>`;
+  return `<form class="editor-card card" id="resource-form" data-key="${esc(editingResource)}"><div class="card-top"><div><p class="eyebrow">${item ? "EDIT RESOURCE" : "ADD A RESOURCE"}</p><h2>Reference details</h2></div><button type="button" class="icon-button" data-action="cancel-resource" aria-label="Close form">${icon("close")}</button></div><label class="field"><span>URL</span><div class="resource-ai-url"><input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(item?.url || "")}"><button type="button" class="button button-secondary" data-action="analyze-resource">${icon("reports")} Analyze with AI</button></div></label><div class="ai-analysis-status" id="ai-analysis-status" role="status">AI analysis is optional. Review every generated field before saving.</div><label class="field"><span>Title *</span><input name="title" required maxlength="200" value="${esc(item?.title || "")}"></label><div class="form-grid"><label class="field"><span>Resource type *</span><select name="type">${types.map(type => `<option ${item?.type === type ? "selected" : ""}>${type}</option>`).join("")}</select></label><label class="field"><span>Author or creator</span><input name="author" maxlength="160" value="${esc(item?.author || "")}"></label></div><div class="form-grid"><label class="field"><span>Publication year</span><input name="publicationYear" type="number" min="1" max="2100" value="${esc(item?.publicationYear || "")}"></label><label class="field"><span>Publication date</span><input name="publicationDate" maxlength="40" value="${esc(item?.publicationDate || "")}"></label></div><div class="form-grid"><label class="field"><span>Publisher</span><input name="publisher" maxlength="160" value="${esc(item?.publisher || "")}"></label><label class="field"><span>Journal name</span><input name="journalName" maxlength="160" value="${esc(item?.journalName || "")}"></label></div><div class="form-grid"><label class="field"><span>DOI</span><input name="doi" maxlength="160" value="${esc(item?.doi || "")}"></label><label class="field"><span>ISBN</span><input name="isbn" maxlength="40" value="${esc(item?.isbn || "")}"></label></div><div class="form-grid"><label class="field"><span>Subject or topic</span><input name="subject" maxlength="160" value="${esc(item?.subject || "")}"></label><label class="field"><span>Language</span><input name="language" maxlength="80" value="${esc(item?.language || "")}"></label></div><label class="field"><span>Source or website name</span><input name="sourceName" maxlength="160" value="${esc(item?.sourceName || "")}"></label><label class="field"><span>Description or abstract</span><textarea name="notes" rows="3" maxlength="4000">${esc(item?.notes || item?.abstract || "")}</textarea></label><label class="field"><span>Tags (comma separated)</span><input name="tags" value="${esc((item?.tags || item?.keywords || []).join(", "))}"></label><input type="hidden" name="aiConfidence" value="${esc(item?.aiConfidence || "")}"><input type="hidden" name="aiVerifiedFields" value="${esc((item?.aiVerifiedFields || []).join(", "))}"><div class="button-row"><button class="button button-primary">Save resource</button>${item ? `<button type="button" class="button button-danger-quiet" data-action="delete-resource" data-id="${item.id}">Delete</button>` : ""}</div></form>`;
 }
 
 function renderReports() {
@@ -494,12 +643,20 @@ function renderManualTime() {
 
 function renderSettings() {
   const s = state.settings;
+  const sync = normalizeSyncState(state).sync;
+  const driveConfigured = isGoogleDriveConfigured();
+  const driveStatus = sync.connected ? "Connected" : driveConfigured ? "Not connected" : "Not configured";
+  const syncStatus = sync.syncing ? "Synchronizing..." : sync.lastSuccessfulSync ? `Last sync ${timestampLabel(sync.lastSuccessfulSync)}` : "No successful sync";
+  const folderMarkup = sync.folderId
+    ? `<a class="integration-folder" href="${esc(sync.folderUrl)}" target="_blank" rel="noopener noreferrer">${esc(sync.folderName || "Research Tracker")} ${icon("arrow")}</a>`
+    : `<span class="muted">Folder not created yet</span>`;
   return `${pageHeader("Settings", "Your profile, research schedule and local data controls.")}
     <div class="settings-grid"><form id="profile-form" class="card settings-card"><p class="eyebrow">PROFILE</p><h2>Researcher</h2><label class="field"><span>User name</span><input name="name" maxlength="80" value="${esc(s.name)}" placeholder="Your name"></label><label class="field"><span>Registration number</span><input name="registration" maxlength="80" value="${esc(s.registration)}" placeholder="Optional"></label><button class="button button-primary">Save profile</button></form>
     <form id="appearance-form" class="card settings-card"><p class="eyebrow">APPEARANCE</p><h2>Make it yours</h2><label class="field"><span>Theme</span><select name="theme"><option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option></select></label><label class="field color-setting"><span>Accent colour</span><input type="color" name="accent" value="${esc(s.accent)}"></label><button class="button button-primary">Save appearance</button></form>
     <form id="schedule-form" class="card settings-card wide"><p class="eyebrow">RESEARCH SCHEDULE</p><h2>Project dates and allocation</h2><p class="muted">Changing these values affects planned dates only. Completion history is preserved.</p><div class="form-grid"><label class="field"><span>Start date</span><input type="date" name="startDate" value="${esc(s.startDate)}" required></label><label class="field"><span>Main deadline</span><input type="date" name="deadline" value="${esc(s.deadline)}" required></label><label class="field"><span>Extension starts</span><input type="date" name="extensionStart" value="${esc(s.extensionStart)}" required></label><label class="field"><span>Extension ends</span><input type="date" name="extensionEnd" value="${esc(s.extensionEnd)}" required></label></div><label class="field"><span>Base allocation per milestone (calendar days)</span><input type="number" name="allocation" min="1" max="365" value="${Number(s.allocation)}" required></label><button class="button button-primary">Save schedule</button></form>
     <form id="shortcuts-form" class="card settings-card wide"><p class="eyebrow">AI SHORTCUTS</p><h2>Existing project conversations</h2><p class="muted">These are links only; no conversation URLs are invented or API integrations implied.</p>${[["qwenUrl", "Qwen project URL"], ["chatgptUrl", "ChatGPT project URL"], ["geminiUrl", "Gemini project URL"]].map(([key, label]) => `<label class="field"><span>${label}</span><input name="${key}" type="url" value="${esc(s[key])}" placeholder="https://"></label>`).join("")}<button class="button button-primary">Save links</button></form>
-    <section class="card settings-card wide"><p class="eyebrow">INTEGRATIONS</p><h2>Optional services</h2><div class="integration-status"><span>Google Drive sync</span><span class="status-pill unavailable">Not connected · OAuth setup required</span></div><p class="muted">This build stores data locally in IndexedDB. Drive sync is not configured and no cloud connection is simulated.</p><div class="integration-status"><span>Gemini research mentor</span><span class="status-pill unavailable">Unavailable · server proxy required</span></div><p class="muted">No API key is requested or stored by this frontend. Add a secured serverless proxy before enabling Gemini.</p></section>
+    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Set VITE_GOOGLE_CLIENT_ID in the deployment environment to enable Google authorization."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && !driveConfigured) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
+    <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><div id="gemini-status" role="status" class="integration-status"><span>Server configuration</span><span class="status-pill status-neutral">Checking...</span></div><p class="muted">The Gemini API key is verified only by the secure server endpoint and is never returned to this page.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">REMINDERS</p><h2>Daily reminder</h2><label class="check-setting"><input id="reminder-enabled" type="checkbox" ${s.reminderEnabled ? "checked" : ""}> Enable an in-app daily reminder</label><label class="field"><span>Reminder time</span><input id="reminder-time" type="time" value="${esc(s.reminderTime)}"></label><button class="button button-secondary" data-action="save-reminder">Save reminder</button><p class="muted">Reminder display is local to this open app; browser notifications are not configured in this build.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">DATA MANAGEMENT</p><h2>Your data stays yours</h2><p class="muted">Export a versioned JSON backup or replace this device's data from a validated backup. No credentials are included.</p><div class="button-row"><button class="button button-secondary" data-action="export">Export all data</button><label class="button button-secondary file-button">Import backup<input type="file" id="import-file" accept="application/json,.json" hidden></label><button class="button button-danger-quiet" data-action="clear-data">Clear local data</button></div><p class="privacy-note">Stored on this device using IndexedDB. This app does not use accounts, advertising or analytics. Deleting browser site data also deletes local research data.</p></section>
     <section class="card settings-card wide about-card"><p class="eyebrow">ABOUT</p><h2>My Project</h2><p>Personal research tracker · Version 1.0.0</p><p class="muted">Research title: Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.</p><p>Browser origin storage (estimate): <strong id="storage-usage">Measuring…</strong></p><p class="muted">Research data is stored locally in this browser profile. It is not sent to a service unless you configure an external conversation shortcut and open it yourself.</p></section></div>`;
@@ -520,6 +677,17 @@ function renderPage() {
 
 function formKey(form) {
   return `${form.id}:${form.dataset.key || ""}`;
+}
+
+async function updateGeminiStatus() {
+  const node = document.querySelector("#gemini-status");
+  if (!node) return;
+  try {
+    const status = await getGeminiStatus();
+    node.innerHTML = `<span>Server configuration</span><span class="status-pill ${status.available ? "status-success" : "status-warning"}">${status.available ? "Available" : "Not configured"}</span>`;
+  } catch (error) {
+    node.innerHTML = `<span>Server configuration</span><span class="status-pill status-warning">Status unavailable</span>`;
+  }
 }
 
 function render({ animatePage = false } = {}) {
@@ -577,7 +745,10 @@ function render({ animatePage = false } = {}) {
   if (animatePage) {
     root.querySelector(".page-content")?.classList.add("page-enter");
   }
-  if (page === "settings") updateStorageUsage();
+  if (page === "settings") {
+    updateStorageUsage();
+    updateGeminiStatus();
+  }
   const dialog = root.querySelector("#completion-dialog");
   if (dialog && !dialog.open) {
     dialog.showModal();
@@ -685,7 +856,8 @@ function exportableState() {
       problems: entry.problems, tomorrow: entry.tomorrow, createdAt: entry.createdAt, updatedAt: entry.updatedAt
     })),
     timeEntries: state.timeEntries.map(entry => ({
-      id: entry.id, date: entry.date, minutes: entry.minutes, description: entry.description
+      id: entry.id, date: entry.date, minutes: entry.minutes, description: entry.description,
+      updatedAt: entry.updatedAt || entry.date
     })),
     timer: {
       running: state.timer.running, startedAt: state.timer.startedAt, accumulatedMs: state.timer.accumulatedMs
@@ -693,7 +865,18 @@ function exportableState() {
     resources: state.resources.map(resource => ({
       id: resource.id, title: resource.title, type: resource.type, url: resource.url,
       author: resource.author, notes: resource.notes, tags: [...resource.tags],
-      dateAdded: resource.dateAdded, updatedAt: resource.updatedAt
+      dateAdded: resource.dateAdded, updatedAt: resource.updatedAt,
+      publicationYear: resource.publicationYear ?? null,
+      publicationDate: resource.publicationDate ?? null,
+      publisher: resource.publisher ?? null,
+      journalName: resource.journalName ?? null,
+      doi: resource.doi ?? null,
+      isbn: resource.isbn ?? null,
+      subject: resource.subject ?? null,
+      language: resource.language ?? null,
+      sourceName: resource.sourceName ?? null,
+      aiConfidence: resource.aiConfidence ?? null,
+      aiVerifiedFields: [...(resource.aiVerifiedFields || [])]
     })),
     settings
   };
@@ -805,6 +988,65 @@ document.addEventListener("click", async event => {
   if (!button) return;
   const { action, id } = button.dataset;
   switch (action) {
+    case "sync-now":
+      await syncNow({ source: "manual" });
+      break;
+    case "connect-drive":
+      await connectGoogleDrive();
+      break;
+    case "disconnect-drive":
+      if (confirm("Disconnect Google Drive? Local data and the Drive backup will be kept.")) disconnectGoogleDrive();
+      break;
+    case "analyze-resource": {
+      const form = button.closest("#resource-form");
+      const urlInput = form?.elements.namedItem("url");
+      const url = safeUrl(urlInput?.value || "");
+      if (!url) {
+        toast("Enter a valid http or https resource URL before analysis.", "error", { label: "Review URL", run: focusField("resource-form", "url") });
+        break;
+      }
+      button.disabled = true;
+      button.innerHTML = "Analyzing...";
+      const status = form.querySelector("#ai-analysis-status");
+      if (status) status.textContent = "Fetching and analyzing the resource. This may take a moment.";
+      try {
+        const result = await analyzeResourceUrl(url);
+        const metadata = result.metadata;
+        const setField = (name, value) => {
+          const field = form.elements.namedItem(name);
+          if (field) field.value = value ?? "";
+        };
+        setField("title", metadata.title);
+        setField("author", metadata.author || metadata.authors?.join(", "));
+        setField("type", metadata.type);
+        setField("notes", metadata.description || metadata.abstract);
+        setField("publicationYear", metadata.publicationYear);
+        setField("publicationDate", metadata.publicationDate);
+        setField("publisher", metadata.publisher);
+        setField("journalName", metadata.journalName);
+        setField("doi", metadata.doi);
+        setField("isbn", metadata.isbn);
+        setField("subject", metadata.subject);
+        setField("language", metadata.language);
+        setField("sourceName", metadata.sourceName);
+        setField("tags", (metadata.keywords || []).join(", "));
+        setField("url", url);
+        setField("aiConfidence", result.verification.confidence);
+        setField("aiVerifiedFields", (result.verification.verifiedFields || []).join(", "));
+        if (status) {
+          status.textContent = `AI analysis complete (${result.verification.confidence} confidence). Review and edit all fields before saving.`;
+          status.dataset.verification = result.verification.confidence;
+        }
+        toast("Resource metadata analyzed. Review the fields before saving.", "info");
+      } catch (error) {
+        if (status) status.textContent = error.message;
+        toast(error.message, "error");
+      } finally {
+        button.disabled = false;
+        button.innerHTML = `${icon("reports")} Analyze with AI`;
+      }
+      break;
+    }
     case "open-drawer": setDrawer(true); break;
     case "close-drawer": setDrawer(false); break;
     case "toggle-sidebar":
@@ -898,6 +1140,7 @@ document.addEventListener("click", async event => {
     case "edit-diary": editingDiary = id; render(); document.querySelector("#diary-form")?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
     case "delete-diary":
       if (confirm("Delete this diary entry? This cannot be undone.")) {
+        markDeleted(state, "diary", id);
         state.diary = state.diary.filter(item => item.id !== id);
         editingDiary = null; persist(); toast("Diary entry deleted."); render();
       }
@@ -924,6 +1167,7 @@ document.addEventListener("click", async event => {
     case "edit-resource": editingResource = id; render(); break;
     case "delete-resource":
       if (confirm("Delete this resource?")) {
+        markDeleted(state, "resources", id);
         state.resources = state.resources.filter(item => item.id !== id); editingResource = null;
         persist(); toast("Resource deleted."); render();
       }
@@ -1036,6 +1280,9 @@ document.addEventListener("change", async event => {
       clearTimeout(persistTimer);
       const importedState = {
         version: 1,
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+        sync: structuredClone(defaults.sync),
         tasks: { ...defaults.tasks, ...backup.state.tasks },
         activeMilestone: backup.state.activeMilestone,
         completions: backup.state.completions,
@@ -1099,11 +1346,26 @@ document.addEventListener("submit", async event => {
     const url = safeUrl(data.url);
     if (data.url && !url) { toast("Enter a valid http or https URL.", "error", { label: "Review URL", run: focusField("resource-form", "url") }); return; }
     const existing = state.resources.find(item => item.id === editingResource);
+    const publicationYear = data.publicationYear ? Number(data.publicationYear) : null;
+    if (publicationYear !== null && (!Number.isInteger(publicationYear) || publicationYear < 1 || publicationYear > 2100)) {
+      toast("Enter a valid publication year.", "error", { label: "Review year", run: focusField("resource-form", "publicationYear") }); return;
+    }
     const item = {
       id: existing?.id || crypto.randomUUID(), title: data.title.trim(), type: data.type,
       url, author: data.author.trim(), notes: data.notes.trim(),
       tags: data.tags.split(",").map(tag => tag.trim()).filter(Boolean), dateAdded: existing?.dateAdded || TODAY(),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      publicationYear,
+      publicationDate: data.publicationDate.trim() || null,
+      publisher: data.publisher.trim() || null,
+      journalName: data.journalName.trim() || null,
+      doi: data.doi.trim() || null,
+      isbn: data.isbn.trim() || null,
+      subject: data.subject.trim() || null,
+      language: data.language.trim() || null,
+      sourceName: data.sourceName.trim() || null,
+      aiConfidence: data.aiConfidence || null,
+      aiVerifiedFields: data.aiVerifiedFields ? data.aiVerifiedFields.split(",").map(value => value.trim()).filter(Boolean) : []
     };
     if (!item.title) { toast("A resource title is required.", "error", { label: "Add a title", run: focusField("resource-form", "title") }); return; }
     if (existing) state.resources = state.resources.map(row => row.id === existing.id ? item : row);
@@ -1118,7 +1380,10 @@ document.addEventListener("submit", async event => {
         hours * 60 + minutes <= 0 || hours * 60 + minutes > 1440) {
       toast("Enter a positive duration with 0–24 hours and 0–59 minutes.", "error", { label: "Review duration", run: focusField("time-form", "hours") }); return;
     }
-    state.timeEntries.push({ id: crypto.randomUUID(), date: data.date, minutes: hours * 60 + minutes, description: data.description.trim() });
+    state.timeEntries.push({
+      id: crypto.randomUUID(), date: data.date, minutes: hours * 60 + minutes,
+      description: data.description.trim(), updatedAt: new Date().toISOString()
+    });
     persist(); form.reset(); toast("Research time added."); render();
   }
   if (form.id === "profile-form") {
@@ -1184,10 +1449,15 @@ function checkReminder() {
 window.addEventListener("online", () => {
   const status = document.querySelector(".connection");
   if (status) status.innerHTML = '<i class="status-dot"></i>Offline-ready';
+  if (state.sync?.connected && isAuthorized()) scheduleAutoSync();
 });
 window.addEventListener("offline", () => {
   const status = document.querySelector(".connection");
   if (status) status.innerHTML = '<i class="status-dot offline"></i>Offline';
+  if (state.sync?.connected) {
+    state.sync.queued = true;
+    persist({ touch: false });
+  }
 });
 setInterval(updateTimerDisplay, 1000);
 setInterval(checkReminder, 15000);
@@ -1202,6 +1472,15 @@ async function start() {
   }
   render();
   checkReminder();
+  if (state.sync?.connected && isGoogleDriveConfigured() && navigator.onLine) {
+    authorizeGoogleDrive({ prompt: "none" }).then(async () => {
+      await syncNow({ source: "automatic" });
+    }).catch(error => {
+      state.sync.lastError = "Google Drive authorization must be renewed: " + error.message;
+      persist({ touch: false });
+      render();
+    });
+  }
   if ("serviceWorker" in navigator && import.meta.env.PROD) {
     navigator.serviceWorker.register("/service-worker.js").catch(error => console.error("Service worker registration failed.", error));
   }

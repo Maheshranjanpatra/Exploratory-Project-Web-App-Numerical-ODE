@@ -55,7 +55,23 @@ Visit the HTTPS deployment in a supported browser and choose its install option.
 
 `.env.example` documents optional public shortcut values and future integration variables. The shortcut URLs can also be edited in Settings; missing URLs are never fabricated.
 
-**Google Drive synchronization and the Gemini assistant are not implemented in this delivered build.** No OAuth flow, Drive API writes, Gemini endpoint, model test or server-side API proxy is present, and Settings explicitly shows these services as unavailable. Do not add a Gemini key to frontend configuration. A real integration requires an authenticated, least-privilege Drive sync implementation with conflict/tombstone handling and a server-side Gemini proxy; those behaviors are not claimed here.
+Google Drive synchronization uses Google Identity Services with the `drive.file` scope. Configure `VITE_GOOGLE_CLIENT_ID` in the browser build. Gemini resource extraction is handled only by the server-side `/api/gemini` endpoint; configure `GEMINI_API_KEY` and `GEMINI_MODEL` as private Vercel environment variables. Do not use `VITE_` for either private credential or model configuration.
+
+### Google Cloud Console
+
+- Create or select a Google Cloud project and enable the Google Drive API.
+- Configure an OAuth consent screen for External or Internal use.
+- Add the `.../auth/drive.file` scope.
+- Create a Web OAuth 2.0 client.
+- Add local origins such as `http://localhost:5173` and `http://localhost:4173`, plus every deployed HTTPS origin, under Authorized JavaScript origins.
+- The app creates a folder named `Research Tracker` and identifies it with application `appProperties`; it does not inspect or modify unrelated folders.
+
+### Vercel
+
+- Set `VITE_GOOGLE_CLIENT_ID` under Project Settings → Environment Variables for the browser build.
+- Set `GEMINI_API_KEY` and `GEMINI_MODEL` as server-only variables.
+- Redeploy after changing environment variables.
+- `/api/gemini/status` checks real server configuration; `/api/gemini` requires a configured key and model.
 
 Browser push notifications are not configured. The optional reminder is an in-app reminder shown while the application is open.
 
