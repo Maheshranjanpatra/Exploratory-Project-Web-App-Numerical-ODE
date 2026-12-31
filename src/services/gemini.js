@@ -13,6 +13,19 @@ async function postGemini(path, body, signal) {
   return payload;
 }
 
+export function createLatestRequestGuard() {
+  let latest = 0;
+  return {
+    begin() {
+      latest += 1;
+      return latest;
+    },
+    isLatest(requestId) {
+      return requestId === latest;
+    }
+  };
+}
+
 export async function analyzeResourceUrl(url, model, signal) {
   const payload = await postGemini("/api/gemini", { url, model }, signal);
   if (!payload?.metadata || !payload?.verification) {

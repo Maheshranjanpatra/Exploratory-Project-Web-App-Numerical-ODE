@@ -1,9 +1,19 @@
+export const FREE_TIER_MODEL_IDS = Object.freeze([
+  "gemini-helium",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite"
+]);
+
 export const GEMINI_MODEL_CATALOG = Object.freeze([
   { id: "gemini-helium", name: "Gemini Helium" },
   { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
   { id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
   { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite" },
-  { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite" }
+  { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite" },
+  { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite" }
 ]);
 
 const catalogById = new Map(GEMINI_MODEL_CATALOG.map(model => [model.id, model]));
@@ -42,7 +52,7 @@ export function classifyGeminiProviderError(status, payload = {}) {
 }
 
 export async function listAvailableGeminiModels(apiKey, { fetchImpl = fetch, signal } = {}) {
-  const available = new Set();
+  const available = new Map();
   let pageToken = "";
   for (let page = 0; page < 5; page += 1) {
     const params = new URLSearchParams({ pageSize: "1000" });
@@ -64,14 +74,18 @@ export async function listAvailableGeminiModels(apiKey, { fetchImpl = fetch, sig
     }
     for (const model of payload.models || []) {
       const id = String(model.name || "").replace(/^models\//, "");
-      if (catalogById.has(id) && model.supportedGenerationMethods?.includes("generateContent")) {
-        available.add(id);
+      if (FREE_TIER_MODEL_IDS.includes(id) && model.supportedGenerationMethods?.includes("generateContent")) {
+        const serverModel = catalogById.get(id);
+        available.set(id, {
+          id,
+          name: String(model.displayName || serverModel?.name || id)
+        });
       }
     }
     pageToken = payload.nextPageToken || "";
     if (!pageToken) break;
   }
-  return [...available];
+  return [...available.values()];
 }
 
 export async function generateGeminiContent({ apiKey, model, contents, generationConfig, signal, fetchImpl = fetch }) {

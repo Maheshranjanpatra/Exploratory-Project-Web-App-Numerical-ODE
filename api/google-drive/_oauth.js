@@ -29,26 +29,49 @@ export function oauthConfig() {
 }
 
 export function hasBlobCredentials(env = process.env) {
-  if (env.VERCEL_OIDC_TOKEN && env.BLOB_STORE_ID) return true;
   const deployedEnvironment = env.VERCEL_ENV === "production" || env.VERCEL_ENV === "preview";
-  return !deployedEnvironment && Boolean(env.BLOB_READ_WRITE_TOKEN);
+  if (deployedEnvironment) return Boolean(env.BLOB_STORE_ID);
+  return Boolean(env.BLOB_READ_WRITE_TOKEN) ||
+    Boolean(env.VERCEL_OIDC_TOKEN && env.BLOB_STORE_ID);
+}
+
+export function isValidEncryptionKey(value) {
+  if (typeof value !== "string") return false;
+  const compact = value.replace(/=+$/, "");
+  if (!/^[A-Za-z0-9+/]{43}$/.test(compact)) return false;
+  try {
+    const decoded = Buffer.from(value, "base64");
+    return decoded.length === 32 &&
+      decoded.toString("base64").replace(/=+$/, "") === compact;
+  } catch {
+    return false;
+  }
 }
 
 export function configStatus() {
   const config = oauthConfig();
   const blobCredentialsConfigured = hasBlobCredentials();
+  const encryptionKeyConfigured = Boolean(config.encryptionKey);
+  const encryptionKeyValid = isValidEncryptionKey(config.encryptionKey);
+  const deployedEnvironment = process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
   return {
     oauthConfigured: Boolean(config.clientId && config.clientSecret && config.redirectUri && config.stateSecret),
-    storageConfigured: Boolean(config.encryptionKey && blobCredentialsConfigured),
+    storageConfigured: Boolean(encryptionKeyValid && blobCredentialsConfigured),
+    encryptionKeyConfigured,
+    encryptionKeyValid,
+    blobStoreIdConfigured: Boolean(process.env.BLOB_STORE_ID),
+    blobOidcConfigured: deployedEnvironment ? Boolean(process.env.BLOB_STORE_ID) : Boolean(process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID),
+    blobStaticTokenConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
     missing: [
       !config.clientId && "GOOGLE_CLIENT_ID",
       !config.clientSecret && "GOOGLE_CLIENT_SECRET",
       !config.redirectUri && "GOOGLE_REDIRECT_URI",
       !config.stateSecret && "OAUTH_STATE_SECRET",
-      !config.encryptionKey && "TOKEN_ENCRYPTION_KEY",
+      !encryptionKeyConfigured && "TOKEN_ENCRYPTION_KEY",
+      encryptionKeyConfigured && !encryptionKeyValid && "TOKEN_ENCRYPTION_KEY (must be Base64 for exactly 32 bytes)",
       !blobCredentialsConfigured && (process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview"
-        ? "Connect a Vercel Blob store to this Vercel project (OIDC)"
-        : "Set BLOB_READ_WRITE_TOKEN locally for the private Vercel Blob store")
+        ? "Connect a private Vercel Blob store to this project and environment"
+        : "Set BLOB_READ_WRITE_TOKEN locally, or use VERCEL_OIDC_TOKEN plus BLOB_STORE_ID")
     ].filter(Boolean)
   };
 }
@@ -81,9 +104,10 @@ export function accountPath(accountEmail) {
 export function encryptionKey() {
   const config = oauthConfig();
   if (!config.encryptionKey) throw new Error("TOKEN_ENCRYPTION_KEY is not configured.");
-  const key = Buffer.from(config.encryptionKey, "base64");
-  if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes.");
-  return key;
+  if (!isValidEncryptionKey(config.encryptionKey)) {
+    throw new Error("TOKEN_ENCRYPTION_KEY must be canonical Base64 for exactly 32 bytes.");
+  }
+  return Buffer.from(config.encryptionKey, "base64");
 }
 
 export function encrypt(value) {

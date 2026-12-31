@@ -6,12 +6,20 @@ export default async function handler(request, response) {
   const body = parseBody(request);
   const accountEmail = normalizeEmail(request.query.accountEmail || body.accountEmail);
   let connected = false;
+  let storageReady = status.storageConfigured;
   if (status.storageConfigured && accountEmail) {
     try {
       connected = Boolean(await loadRefreshToken(accountEmail));
     } catch (error) {
-      return json(response, 500, { error: "Could not verify secure Google Drive storage.", ...status, connected: false });
+      storageReady = false;
+      return json(response, 500, {
+        error: "Could not verify secure Google Drive storage.",
+        storageError: error.message,
+        ...status,
+        storageReady,
+        connected: false
+      });
     }
   }
-  return json(response, 200, { ...status, connected, accountEmail });
+  return json(response, 200, { ...status, storageReady, connected, accountEmail });
 }

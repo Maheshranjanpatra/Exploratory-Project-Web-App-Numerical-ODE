@@ -7,7 +7,7 @@ import {
 import {
   normalizeSyncState, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
 } from "./services/sync.js";
-import { analyzeResourceUrl, getGeminiStatus, testGeminiConnection } from "./services/gemini.js";
+import { analyzeResourceUrl, createLatestRequestGuard, getGeminiStatus, testGeminiConnection } from "./services/gemini.js";
 import "./styles.css";
 
 const DB_NAME = "my-project-research-tracker";
@@ -127,6 +127,7 @@ let googleDriveStatus = null;
 let geminiStatus = null;
 let geminiTestResult = null;
 let geminiStatusLoading = false;
+const geminiStatusGuard = createLatestRequestGuard();
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -663,7 +664,15 @@ function renderSettings() {
   const sync = normalizeSyncState(state).sync;
   const driveConfigured = googleDriveStatus?.oauthConfigured ?? true;
   const storageConfigured = googleDriveStatus?.storageConfigured ?? true;
-  const driveStatus = !driveConfigured ? "OAuth not configured" : !storageConfigured ? "Secure storage missing" : sync.connected ? "Connected" : "Not connected";
+  const storageReady = googleDriveStatus?.storageReady ?? true;
+  const driveStatus = !driveConfigured ? "OAuth not configured" : !storageConfigured ? "Secure storage missing" : !storageReady ? "Storage check failed" : sync.connected ? "Connected" : "Not connected";
+  const driveDiagnostic = !driveConfigured
+    ? `OAuth configuration missing: ${(googleDriveStatus?.missing || []).filter(value => value.startsWith("GOOGLE_") || value.startsWith("OAUTH_")).join(", ") || "required OAuth variables"}`
+    : !storageConfigured
+      ? `Secure storage configuration missing: ${(googleDriveStatus?.missing || []).filter(value => value.includes("TOKEN_ENCRYPTION_KEY") || value.includes("Blob") || value.includes("BLOB_")).join(", ") || "private Blob store or encryption key"}`
+      : !storageReady
+        ? `The private Blob store could not be verified: ${googleDriveStatus?.storageError || "check the connected store and Vercel environment"}`
+        : "";
   const syncStatus = sync.syncing ? "Synchronizing..." : sync.lastSuccessfulSync ? `Last sync ${timestampLabel(sync.lastSuccessfulSync)}` : "No successful sync";
   const folderMarkup = sync.folderId
     ? `<a class="integration-folder" href="${esc(sync.folderUrl)}" target="_blank" rel="noopener noreferrer">${esc(sync.folderName || "Research Tracker")} ${icon("arrow")}</a>`
@@ -673,7 +682,7 @@ function renderSettings() {
     <form id="appearance-form" class="card settings-card"><p class="eyebrow">APPEARANCE</p><h2>Make it yours</h2><label class="field"><span>Theme</span><select name="theme"><option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option></select></label><fieldset class="accent-options"><legend>Accent colour</legend>${[["#3157D5","Cobalt"],["#6557C8","Indigo"],["#239E9A","Teal"],["#D94B55","Coral"]].map(([value,label]) => `<label class="accent-option" style="--swatch:${value}"><input type="radio" name="accent" value="${value}" ${s.accent.toUpperCase() === value ? "checked" : ""}><span class="accent-swatch"></span><span>${label}</span></label>`).join("")}</fieldset><button class="button button-primary">Save appearance</button></form>
     <form id="schedule-form" class="card settings-card wide"><p class="eyebrow">RESEARCH SCHEDULE</p><h2>Project dates and allocation</h2><p class="muted">Changing these values affects planned dates only. Completion history is preserved.</p><div class="form-grid"><label class="field"><span>Start date</span><input type="date" name="startDate" value="${esc(s.startDate)}" required></label><label class="field"><span>Main deadline</span><input type="date" name="deadline" value="${esc(s.deadline)}" required></label><label class="field"><span>Extension starts</span><input type="date" name="extensionStart" value="${esc(s.extensionStart)}" required></label><label class="field"><span>Extension ends</span><input type="date" name="extensionEnd" value="${esc(s.extensionEnd)}" required></label></div><label class="field"><span>Base allocation per milestone (calendar days)</span><input type="number" name="allocation" min="1" max="365" value="${Number(s.allocation)}" required></label><button class="button button-primary">Save schedule</button></form>
     <form id="shortcuts-form" class="card settings-card wide"><p class="eyebrow">AI SHORTCUTS</p><h2>Existing project conversations</h2><p class="muted">These are links only; no conversation URLs are invented or API integrations implied.</p>${[["qwenUrl", "Qwen project URL"], ["chatgptUrl", "ChatGPT project URL"], ["geminiUrl", "Gemini project URL"]].map(([key, label]) => `<label class="field"><span>${label}</span><input name="${key}" type="url" value="${esc(s[key])}" placeholder="https://"></label>`).join("")}<button class="button button-primary">Save links</button></form>
-    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured && storageConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured && storageConfigured ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Google OAuth or persistent secure token storage is not configured on the Vercel server."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && (!driveConfigured || !storageConfigured)) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
+    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected ? "status-success" : driveConfigured && storageConfigured && storageReady ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Connected account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured && storageConfigured && storageReady ? "Connect the Google account that should own the dedicated Research Tracker folder." : "Google OAuth or persistent secure token storage is not configured on the Vercel server."}</p>`}${driveDiagnostic ? `<p class="integration-error" role="alert">${esc(driveDiagnostic)}</p>` : ""}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || (!sync.connected && (!driveConfigured || !storageConfigured || !storageReady)) ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div></section>
     <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><label class="field"><span>Free-tier Gemini model</span><select id="gemini-model" aria-describedby="gemini-model-help" ${geminiStatusLoading || !geminiStatus?.catalog?.length ? "disabled" : ""}><option value="">${geminiStatusLoading || !geminiStatus ? "Loading available models..." : "No model catalogue available"}</option>${(geminiStatus?.catalog || []).map(model => `<option value="${esc(model.id)}" ${s.geminiModel === model.id ? "selected" : ""} ${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? "disabled" : ""}>${esc(model.name)} — ${esc(model.id)}${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? " (not available to this API key)" : ""}</option>`).join("")}${s.geminiModel && !geminiStatus?.catalog?.some(model => model.id === s.geminiModel) ? `<option value="${esc(s.geminiModel)}" selected>${esc(s.geminiModel)} (unsupported; choose another)</option>` : ""}</select></label><p class="muted" id="gemini-model-help">Model choice is saved with your local application settings. A model may still be unavailable for your account or region.</p><div id="gemini-status" role="status" class="integration-status"><span>API configuration</span><span class="status-pill status-neutral">${geminiStatusLoading || !geminiStatus ? "Checking..." : esc(geminiStatusLabel(geminiStatus.connectionStatus))}</span></div><div class="button-row"><button class="button button-secondary" type="button" data-action="test-gemini" ${geminiStatusLoading || !s.geminiModel || geminiTestResult?.testing ? "disabled" : ""}>${geminiTestResult?.testing ? "Testing..." : "Test connection"}</button></div><p id="gemini-test-result" class="${geminiTestResult ? `gemini-test-result ${geminiTestResult.success ? "status-success" : "status-warning"}` : "muted"}" role="status">${geminiTestResult ? esc(geminiTestResult.message) : "The connection test makes a small, real request to Gemini. The API key remains on the server and is never returned to this page."}</p></section>
     <section class="card settings-card wide"><p class="eyebrow">REMINDERS</p><h2>Daily reminder</h2><label class="check-setting"><input id="reminder-enabled" type="checkbox" ${s.reminderEnabled ? "checked" : ""}> Enable an in-app daily reminder</label><label class="field"><span>Reminder time</span><input id="reminder-time" type="time" value="${esc(s.reminderTime)}"></label><button class="button button-secondary" data-action="save-reminder">Save reminder</button><p class="muted">Reminder display is local to this open app; browser notifications are not configured in this build.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">DATA MANAGEMENT</p><h2>Your data stays yours</h2><p class="muted">Export a versioned JSON backup or replace this device's data from a validated backup. No credentials are included.</p><div class="button-row"><button class="button button-secondary" data-action="export">Export all data</button><label class="button button-secondary file-button">Import backup<input type="file" id="import-file" accept="application/json,.json" hidden></label><button class="button button-danger-quiet" data-action="clear-data">Clear local data</button></div><p class="privacy-note">Stored on this device using IndexedDB. This app does not use accounts, advertising or analytics. Deleting browser site data also deletes local research data.</p></section>
@@ -689,6 +698,7 @@ function geminiStatusLabel(status) {
     network_error: "Network error checking models",
     status_unavailable: "Could not verify API status",
     quota_exceeded: "Gemini quota or rate limit exceeded",
+    catalog_ready: "Models loaded; choose a model",
     ready_to_test: "Model is listed; run a live connection test",
     connected: "Connection test succeeded"
   })[status] || "Not checked";
@@ -713,15 +723,15 @@ function formKey(form) {
 
 async function updateGeminiStatus() {
   const select = document.querySelector("#gemini-model");
-  if (!select || geminiStatusLoading ||
-      (geminiStatus && geminiStatus.selectedModel === state.settings.geminiModel)) return;
+  if (!select || (geminiStatus && geminiStatus.selectedModel === state.settings.geminiModel)) return;
   const requestedModel = state.settings.geminiModel;
+  const requestId = geminiStatusGuard.begin();
   geminiStatusLoading = true;
   if (geminiTestResult?.testing) geminiTestResult = null;
   renderGeminiStatus();
   try {
     const status = await getGeminiStatus(requestedModel);
-    if (requestedModel !== state.settings.geminiModel) return;
+    if (!geminiStatusGuard.isLatest(requestId) || requestedModel !== state.settings.geminiModel) return;
     if (!requestedModel && status.defaultModel) {
       state.settings.geminiModel = status.defaultModel;
       persist({ touch: false });
@@ -732,7 +742,7 @@ async function updateGeminiStatus() {
     }
     geminiStatus = status;
   } catch (error) {
-    if (requestedModel === state.settings.geminiModel) {
+    if (geminiStatusGuard.isLatest(requestId) && requestedModel === state.settings.geminiModel) {
       geminiStatus = {
         selectedModel: requestedModel,
         connectionStatus: "status_unavailable",
@@ -742,9 +752,10 @@ async function updateGeminiStatus() {
       };
     }
   } finally {
-    geminiStatusLoading = false;
-    renderGeminiStatus();
-    if (requestedModel !== state.settings.geminiModel) updateGeminiStatus();
+    if (geminiStatusGuard.isLatest(requestId)) {
+      geminiStatusLoading = false;
+      renderGeminiStatus();
+    }
   }
 }
 
@@ -886,7 +897,15 @@ function render({ animatePage = false } = {}) {
       googleDriveStatus = await getGoogleDriveStatus(state.sync.accountEmail);
       if (page === "settings") render();
     } catch (error) {
-      googleDriveStatus = { oauthConfigured: false, storageConfigured: false, connected: false, error: error.message };
+      googleDriveStatus = {
+        oauthConfigured: error.oauthConfigured ?? false,
+        storageConfigured: error.storageConfigured ?? false,
+        storageReady: error.storageReady ?? false,
+        storageError: error.storageError || error.message,
+        missing: error.missing || [],
+        connected: false,
+        error: error.message
+      };
       if (page === "settings") render();
     }
   }

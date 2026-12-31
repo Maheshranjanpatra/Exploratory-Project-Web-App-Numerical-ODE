@@ -12,6 +12,10 @@ async function api(path, options = {}) {
     const error = new Error(body.error || `Google Drive server request failed (${response.status}).`);
     error.reconnectRequired = Boolean(body.reconnectRequired);
     error.missing = body.missing || [];
+    error.storageError = body.storageError || "";
+    error.storageReady = body.storageReady;
+    error.storageConfigured = body.storageConfigured;
+    error.oauthConfigured = body.oauthConfigured;
     throw error;
   }
   return body;

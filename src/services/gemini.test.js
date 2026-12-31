@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isPrivateAddress, validateMetadata } from "../../api/gemini.js";
+import { createLatestRequestGuard } from "./gemini.js";
 
 test("blocks private, loopback and link-local addresses", () => {
   assert.equal(isPrivateAddress("127.0.0.1"), true);
@@ -51,6 +52,14 @@ test("falls back to unsupported resource metadata type", () => {
   const result = validateMetadata({
     metadata: { title: null, authors: [], description: null, type: "Unknown", keywords: [], url: null },
     verification: { confidence: "unavailable", verifiedFields: [], unavailableFields: [] }
+  });
+
+  test("latest-request guard prevents stale Gemini status responses", async () => {
+    const guard = createLatestRequestGuard();
+    const first = guard.begin();
+    const second = guard.begin();
+    assert.equal(guard.isLatest(first), false);
+    assert.equal(guard.isLatest(second), true);
   });
   assert.equal(result.metadata.type, "Other");
   assert.equal(result.metadata.title, null);

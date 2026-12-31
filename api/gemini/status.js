@@ -22,16 +22,19 @@ export default async function handler(request) {
     connectionStatus: "not_tested"
   };
   if (!apiKey) return response({ ...base, connectionStatus: "missing_api_key" });
-  if (!modelIsAllowed) return response({ ...base, connectionStatus: "unsupported_model" });
+  if (selectedModel && !modelIsAllowed) return response({ ...base, connectionStatus: "unsupported_model" });
 
   try {
-    const availableModelIds = await listAvailableGeminiModels(apiKey);
-    const selectedModelAvailable = availableModelIds.includes(selectedModel);
+    const availableModels = await listAvailableGeminiModels(apiKey);
+    const availableModelIds = availableModels.map(model => model.id);
+    const selectedModelAvailable = selectedModel ? availableModelIds.includes(selectedModel) : false;
     return response({
       ...base,
+      catalog: availableModels,
       availableModelIds,
       selectedModelAvailable,
-      connectionStatus: selectedModelAvailable ? "ready_to_test" : "model_unavailable"
+      connectionStatus: !selectedModel ? "catalog_ready"
+        : selectedModelAvailable ? "ready_to_test" : "model_unavailable"
     });
   } catch (error) {
     const connectionStatus = error.code === "GEMINI_INVALID_API_KEY"
