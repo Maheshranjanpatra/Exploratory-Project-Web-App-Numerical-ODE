@@ -5,7 +5,12 @@ export default async function handler(request, response) {
   if (!csrfValid(request)) return json(response, 403, { error: "Cross-origin request blocked." });
   const status = configStatus();
   const sessionCookie = getCookie(request, "google_drive_session");
-  const accountHash = await verifySession(sessionCookie);
+  let accountHash;
+  try {
+    accountHash = await verifySession(sessionCookie);
+  } catch (error) {
+    return json(response, 503, { error: "Google Drive session storage is unavailable.", storageError: error.message });
+  }
   if (!accountHash) return json(response, 401, { error: "Google Drive session is not authenticated." });
   if (!status.storageConfigured) return json(response, 503, { error: "Persistent secure token storage is not configured.", missing: status.missing });
   try {

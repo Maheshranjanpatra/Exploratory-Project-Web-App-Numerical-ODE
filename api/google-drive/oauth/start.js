@@ -8,10 +8,13 @@ export default async function handler(request, response) {
   if (!status.oauthConfigured) return json(response, 503, { error: "Google OAuth server configuration is missing.", missing: status.missing });
   if (!status.storageConfigured) return json(response, 503, { error: "Persistent secure token storage is not configured.", missing: status.missing });
   let accountHash = "";
-  try {
-    accountHash = await verifySession(getCookie(request, "google_drive_session")) || "";
-  } catch {
-    accountHash = "";
+  const sessionCookie = getCookie(request, "google_drive_session");
+  if (sessionCookie) {
+    try {
+      accountHash = await verifySession(sessionCookie) || "";
+    } catch (error) {
+      return json(response, 503, { error: "Google Drive session storage is unavailable.", storageError: error.message });
+    }
   }
   const payload = { accountHash, nonce: crypto.randomBytes(16).toString("hex"), exp: Date.now() + 10 * 60 * 1000 };
   const state = signState(payload);

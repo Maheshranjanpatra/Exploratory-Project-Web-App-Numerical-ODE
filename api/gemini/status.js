@@ -16,7 +16,7 @@ export default async function handler(request) {
     configured: Boolean(apiKey),
     selectedModel,
     modelIsAllowed,
-    defaultModel: GEMINI_MODEL_CATALOG[0].id,
+    defaultModel: "",
     catalog: GEMINI_MODEL_CATALOG,
     availableModelIds: null,
     connectionStatus: "not_tested"

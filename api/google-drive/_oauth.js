@@ -105,7 +105,7 @@ function databasePool() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not configured.");
   if (!pool) pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: false },
+    ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: true },
     max: 1,
     idleTimeoutMillis: 10_000
   });
@@ -113,7 +113,8 @@ function databasePool() {
 }
 
 function databaseFailure(error) {
-  return new Error(`PostgreSQL token storage failed: ${error?.message || "database unavailable"}`);
+  console.error("PostgreSQL token storage failed.", error);
+  return new Error("PostgreSQL token storage is unavailable.");
 }
 
 export async function storeRefreshToken(accountEmail, payload) {
@@ -295,13 +296,6 @@ export function safeJsonBody(request, maxBytes = 8 * 1024 * 1024) {
     error.status = 413;
     throw error;
   }
-  return body;
-}
-
-export function safeJsonBody(request, limit = 64 * 1024) {
-  const body = parseBody(request);
-  const serialized = JSON.stringify(body);
-  if (serialized.length > limit) throw new Error("Request body is too large.");
   return body;
 }
 

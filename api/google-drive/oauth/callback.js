@@ -34,6 +34,7 @@ export default async function handler(request, response) {
     if (!tokenResponse.ok || !token.refresh_token) {
       throw new Error(token.error === "invalid_grant" ? "Google authorization code expired. Please reconnect." : "Google did not issue a refresh token. Reconnect with consent.");
     }
+    if (!token.access_token) throw new Error("Google did not issue an access token.");
     const profileResponse = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${token.access_token}` }
     });

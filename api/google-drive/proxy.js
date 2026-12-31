@@ -1,5 +1,7 @@
 import { configStatus, csrfValid, deleteRefreshTokenByHash, getCookie, isInvalidGrant, json, loadRefreshTokenByHash, safeJsonBody, verifySession } from "./_oauth.js";
 
+const accessTokenCache = new Map();
+
 async function refreshAccessToken(refreshToken) {
   const clientId = process.env.GOOGLE_CLIENT_ID || "";
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET || "";
@@ -19,7 +21,28 @@ async function refreshAccessToken(refreshToken) {
     error.error = body.error;
     throw error;
   }
-  return body.access_token;
+  return {
+    accessToken: body.access_token,
+    expiresAt: Date.now() + Math.max(60, Number(body.expires_in || 3600) - 60) * 1000
+  };
+}
+
+function validDriveOperation(path, method) {
+  let url;
+  try {
+    url = new URL(path, "https://www.googleapis.com");
+  } catch {
+    return false;
+  }
+  const p = url.pathname;
+  const fileId = /^\/files\/[^/]+$/.test(p);
+  const uploadFileId = /^\/upload\/drive\/v3\/files\/[^/]+$/.test(p);
+  if (p === "/files") return method === "GET" || method === "POST";
+  if (fileId) return method === "GET" || method === "PATCH";
+  if (p === "/about") return method === "GET";
+  if (p === "/upload/drive/v3/files") return method === "POST";
+  if (uploadFileId) return method === "PATCH";
+  return false;
 }
 
 export default async function handler(request, response) {
@@ -34,18 +57,30 @@ export default async function handler(request, response) {
   } catch (error) {
     return json(response, error.status === 400 ? 400 : 413, { error: error.message });
   }
-  const accountHash = await verifySession(getCookie(request, "google_drive_session"));
+  let accountHash;
+  try {
+    accountHash = await verifySession(getCookie(request, "google_drive_session"));
+  } catch (error) {
+    return json(response, 503, { error: "Google Drive session storage is unavailable.", storageError: error.message });
+  }
   if (!accountHash) return json(response, 401, { error: "Google Drive session is not authenticated." });
-  if (!/^\/(files|about)(\?|\/|$)/.test(body.path || "") &&
-      !/^\/upload\/drive\/v3\/files(\?|\/|$)/.test(body.path || "")) return json(response, 400, { error: "Invalid Drive API path." });
-  if (!["GET", "POST", "PATCH"].includes(body.method || "GET")) return json(response, 400, { error: "Invalid Drive API method." });
+  const method = body.method || "GET";
+  if (!["GET", "POST", "PATCH"].includes(method)) return json(response, 400, { error: "Invalid Drive API method." });
+  if (!validDriveOperation(body.path || "", method)) return json(response, 400, { error: "Invalid Drive API operation." });
   if (body.method === "GET" && body.body !== undefined) return json(response, 400, { error: "GET requests cannot include a body." });
   try {
     const stored = await loadRefreshTokenByHash(accountHash);
     if (!stored?.refreshToken) return json(response, 409, { reconnectRequired: true, error: "Google Drive authorization is not connected." });
     let accessToken;
     try {
-      accessToken = await refreshAccessToken(stored.refreshToken);
+      const cached = accessTokenCache.get(accountHash);
+      if (cached && cached.expiresAt > Date.now()) {
+        accessToken = cached.accessToken;
+      } else {
+        const refreshed = await refreshAccessToken(stored.refreshToken);
+        accessToken = refreshed.accessToken;
+        accessTokenCache.set(accountHash, refreshed);
+      }
     } catch (error) {
       if (isInvalidGrant(error)) {
         try {
@@ -53,6 +88,7 @@ export default async function handler(request, response) {
         } catch {
           console.error("Could not delete an invalid Google Drive refresh token.");
         }
+        accessTokenCache.delete(accountHash);
         return json(response, 409, { reconnectRequired: true, error: "Google Drive authorization was revoked or expired." });
       }
       throw error;
@@ -82,6 +118,7 @@ export default async function handler(request, response) {
         } catch {
           console.error("Could not delete a revoked Google Drive refresh token.");
         }
+        accessTokenCache.delete(accountHash);
         return json(response, 409, { reconnectRequired: true, error: "Google Drive authorization was revoked or expired." });
       }
       return json(response, driveResponse.status, { error: data?.error?.message || data?.error || `Google Drive request failed (${driveResponse.status}).` });

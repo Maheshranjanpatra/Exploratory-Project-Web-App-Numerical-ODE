@@ -17,12 +17,14 @@ export default async function handler(request, response) {
   }
   let connected = false;
   let accountEmail = "";
+  let accountName = "";
   let storageReady = status.storageConfigured;
   if (status.storageConfigured && accountHash) {
     try {
       const stored = await loadRefreshTokenByHash(accountHash);
       connected = Boolean(stored?.refreshToken);
       accountEmail = stored?.accountEmail || "";
+      accountName = stored?.accountName || "";
     } catch (error) {
       storageReady = false;
       return json(response, 500, {
@@ -34,5 +36,5 @@ export default async function handler(request, response) {
       });
     }
   }
-  return json(response, 200, { ...status, storageReady, connected, accountEmail });
+  return json(response, 200, { ...status, storageReady, connected, accountEmail, accountName });
 }

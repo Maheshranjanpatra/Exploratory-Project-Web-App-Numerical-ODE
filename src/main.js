@@ -128,6 +128,7 @@ let geminiStatus = null;
 let geminiTestResult = null;
 let geminiStatusLoading = false;
 const geminiStatusGuard = createLatestRequestGuard();
+const geminiTestGuard = createLatestRequestGuard();
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -214,7 +215,7 @@ async function syncNow({ source = "manual" } = {}) {
     state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
     state.sync.connected = true;
 
-    const remoteFile = await findSyncFile(state.sync.accountEmail, folder.id);
+    let remoteFile = await findSyncFile(state.sync.accountEmail, folder.id);
     let remoteEnvelope = null;
     if (remoteFile) {
       state.sync.fileId = remoteFile.id;
@@ -234,6 +235,26 @@ async function syncNow({ source = "manual" } = {}) {
       throw new Error("The remote Google Drive backup is not a valid My Project synchronization file.");
     }
 
+    const latestFile = await findSyncFile(state.sync.accountEmail, folder.id);
+    const changed = remoteFile
+      ? !latestFile || latestFile.id !== remoteFile.id || latestFile.modifiedTime !== remoteFile.modifiedTime
+      : Boolean(latestFile);
+    if (changed) {
+      if (remoteFile && !latestFile) throw new Error("The remote Google Drive backup changed during synchronization. Please try again.");
+      const latestEnvelope = await downloadSyncFile(state.sync.accountEmail, latestFile);
+      if (latestEnvelope?.format === "my-project-sync" && latestEnvelope.state) {
+        state = mergeSyncStates(state, latestEnvelope);
+        normalizeSyncState(state);
+        state.sync.connected = true;
+        state.sync.folderId = folder.id;
+        state.sync.folderName = folder.name || "Research Tracker";
+        state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
+        state.sync.fileId = latestFile.id;
+      } else {
+        throw new Error("The remote Google Drive backup changed and is no longer valid.");
+      }
+      remoteFile = latestFile;
+    }
     const envelope = buildSyncEnvelope(state, state.sync.deviceId);
     const uploaded = await uploadSyncFile(state.sync.accountEmail, folder.id, envelope, remoteFile);
     state.sync.fileId = uploaded.id;
@@ -701,7 +722,8 @@ function geminiStatusLabel(status) {
     quota_exceeded: "Gemini quota or rate limit exceeded",
     catalog_ready: "Models loaded; choose a model",
     ready_to_test: "Model is listed; run a live connection test",
-    connected: "Connection test succeeded"
+    connected: "Connection test succeeded",
+    test_failed: "Live connection test failed"
   })[status] || "Not checked";
 }
 
@@ -733,15 +755,8 @@ async function updateGeminiStatus() {
   try {
     const status = await getGeminiStatus(requestedModel);
     if (!geminiStatusGuard.isLatest(requestId) || requestedModel !== state.settings.geminiModel) return;
-    if (!requestedModel && status.defaultModel) {
-      state.settings.geminiModel = status.defaultModel;
-      persist({ touch: false });
-      geminiStatus = status;
-      geminiStatusLoading = false;
-      await updateGeminiStatus();
-      return;
-    }
     geminiStatus = status;
+    return status;
   } catch (error) {
     if (geminiStatusGuard.isLatest(requestId) && requestedModel === state.settings.geminiModel) {
       geminiStatus = {
@@ -764,7 +779,7 @@ function renderGeminiStatus() {
   const select = document.querySelector("#gemini-model");
   if (select) {
     const catalog = geminiStatus?.catalog || [];
-    select.innerHTML = `${geminiStatusLoading || !geminiStatus ? '<option value="">Loading available models...</option>' : catalog.length ? "" : '<option value="">No model catalogue available</option>'}${catalog.map(model => `<option value="${esc(model.id)}" ${state.settings.geminiModel === model.id ? "selected" : ""} ${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? "disabled" : ""}>${esc(model.name)} — ${esc(model.id)}${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? " (not available to this API key)" : ""}</option>`).join("")}${state.settings.geminiModel && !catalog.some(model => model.id === state.settings.geminiModel) ? `<option value="${esc(state.settings.geminiModel)}" selected>${esc(state.settings.geminiModel)} (unsupported; choose another)</option>` : ""}`;
+    select.innerHTML = `${geminiStatusLoading || !geminiStatus ? '<option value="">Loading available models...</option>' : catalog.length ? '<option value="">Select a model</option>' : '<option value="">No model catalogue available</option>'}${catalog.map(model => `<option value="${esc(model.id)}" ${state.settings.geminiModel === model.id ? "selected" : ""} ${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? "disabled" : ""}>${esc(model.name)} — ${esc(model.id)}${geminiStatus.availableModelIds && !geminiStatus.availableModelIds.includes(model.id) ? " (not available to this API key)" : ""}</option>`).join("")}${state.settings.geminiModel && !catalog.some(model => model.id === state.settings.geminiModel) ? `<option value="${esc(state.settings.geminiModel)}" selected>${esc(state.settings.geminiModel)} (unsupported; choose another)</option>` : ""}`;
     select.disabled = geminiStatusLoading || !catalog.length;
   }
   const node = document.querySelector("#gemini-status");
@@ -772,7 +787,8 @@ function renderGeminiStatus() {
     const current = geminiStatus;
     const label = geminiStatusLoading || !current ? "Checking..." : geminiStatusLabel(current.connectionStatus);
     const positive = current?.connectionStatus === "ready_to_test" || current?.connectionStatus === "connected";
-    node.innerHTML = `<span>API configuration</span><span class="status-pill ${positive ? "status-success" : current?.connectionStatus === "missing_api_key" || current?.connectionStatus === "invalid_api_key" || current?.connectionStatus === "model_unavailable" || current?.connectionStatus === "unsupported_model" ? "status-warning" : "status-neutral"}">${esc(label)}</span>`;
+    const warning = ["missing_api_key", "invalid_api_key", "model_unavailable", "unsupported_model", "quota_exceeded", "network_error", "test_failed"].includes(current?.connectionStatus);
+    node.innerHTML = `<span>API configuration</span><span class="status-pill ${positive ? "status-success" : warning ? "status-warning" : "status-neutral"}">${esc(label)}</span>`;
   }
   const result = document.querySelector("#gemini-test-result");
   if (result && geminiTestResult && !geminiTestResult.testing) {
@@ -788,15 +804,19 @@ function renderGeminiStatus() {
 
 async function runGeminiConnectionTest(button) {
   const model = state.settings.geminiModel;
+  const testId = geminiTestGuard.begin();
   geminiTestResult = { testing: true, success: false, message: "Sending a small live request to Gemini..." };
   button.disabled = true;
   button.textContent = "Testing...";
   renderGeminiStatus();
   try {
     await testGeminiConnection(model);
+    if (!geminiTestGuard.isLatest(testId) || model !== state.settings.geminiModel) return;
     geminiTestResult = { success: true, message: `Gemini accepted a live test request using ${model}.` };
+    geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "connected" };
     toast("Gemini connection test succeeded.");
   } catch (error) {
+    if (!geminiTestGuard.isLatest(testId) || model !== state.settings.geminiModel) return;
     const code = error.message.match(/\((GEMINI_[A-Z_]+)\)/)?.[1];
     const messages = {
       GEMINI_MISSING_API_KEY: "Gemini API key is not configured on the server.",
@@ -812,7 +832,18 @@ async function runGeminiConnectionTest(button) {
       geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "invalid_api_key" };
     } else if (code === "GEMINI_MODEL_UNAVAILABLE") {
       geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "model_unavailable" };
+    } else if (code === "GEMINI_QUOTA") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "quota_exceeded" };
+    } else if (code === "GEMINI_NETWORK_ERROR") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "network_error" };
+    } else if (code === "GEMINI_MISSING_API_KEY") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "missing_api_key" };
+    } else if (code === "GEMINI_UNSUPPORTED_MODEL") {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "unsupported_model" };
+    } else {
+      geminiStatus = { ...geminiStatus, selectedModel: model, connectionStatus: "test_failed" };
     }
+    if (!geminiTestGuard.isLatest(testId) || model !== state.settings.geminiModel) return;
   }
   renderGeminiStatus();
   const testButton = document.querySelector('[data-action="test-gemini"]');
@@ -1402,13 +1433,16 @@ async function replaceState(nextState) {
 document.addEventListener("change", async event => {
   const target = event.target;
   if (target.matches("#gemini-model")) {
+    geminiTestGuard.begin();
     state.settings.geminiModel = target.value;
     geminiStatus = null;
     geminiTestResult = null;
     persist({ touch: false });
-    updateGeminiStatus();
+    const status = await updateGeminiStatus();
     const testButton = document.querySelector('[data-action="test-gemini"]');
-    if (testButton) await runGeminiConnectionTest(testButton);
+    if (testButton && status?.selectedModelAvailable && status.connectionStatus === "ready_to_test") {
+      await runGeminiConnectionTest(testButton);
+    }
     return;
   }
   if (target.matches('[data-action="toggle-task"]')) {
@@ -1638,6 +1672,14 @@ window.addEventListener("offline", () => {
     persist({ touch: false });
   }
 });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !state.sync?.connected || !navigator.onLine) return;
+  if (state.sync.queued || calculateSyncDelay(state.sync.lastSuccessfulSync) === 0) {
+    syncNow({ source: "reconnect" });
+  } else {
+    scheduleAutoSync();
+  }
+});
 setInterval(updateTimerDisplay, 1000);
 setInterval(checkReminder, 15000);
 
@@ -1686,6 +1728,11 @@ async function start() {
         ? googleDriveStatus
         : await getGoogleDriveStatus(state.sync.accountEmail);
       googleDriveStatus = status;
+      if (status.connected) {
+        state.sync.accountEmail = status.accountEmail || state.sync.accountEmail;
+        state.sync.accountName = status.accountName || state.sync.accountName;
+        persist({ touch: false });
+      }
       if (!status.connected) {
         state.sync.connected = false;
         state.sync.lastError = !status.storageConfigured
