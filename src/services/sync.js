@@ -12,6 +12,9 @@ export function normalizeSyncState(state) {
     fileId: null,
     lastSuccessfulSync: null,
     lastError: null,
+    status: "never",
+    attemptedAt: null,
+    failedAt: null,
     syncing: false,
     queued: false,
     pendingConflict: null,
@@ -19,6 +22,9 @@ export function normalizeSyncState(state) {
     ...state.sync
   };
   if (!state.updatedAt) state.updatedAt = nowIso();
+  if (!["never", "syncing", "synced", "failed", "queued"].includes(state.sync.status)) {
+    state.sync.status = state.sync.lastSuccessfulSync ? "synced" : "never";
+  }
   if (!Number.isInteger(state.revision)) state.revision = 0;
   for (const collectionName of ["diary", "resources", "timeEntries"]) {
     if (!Array.isArray(state[collectionName])) continue;

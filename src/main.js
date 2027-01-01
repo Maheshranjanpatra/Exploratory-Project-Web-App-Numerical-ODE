@@ -79,6 +79,9 @@ const defaults = {
     fileId: null,
     lastSuccessfulSync: null,
     lastError: null,
+    status: "never",
+    attemptedAt: null,
+    failedAt: null,
     syncing: false,
     queued: false,
     pendingConflict: null,
@@ -123,6 +126,14 @@ let pageTransitionTimer;
 let completionCelebration = null;
 let syncRunning = false;
 let geminiTestResult = null;
+let geminiCatalogue = [
+  ["gemini-helium", "Gemini Helium"],
+  ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+  ["gemini-3.8-flash", "Gemini 3.8 Flash"],
+  ["gemini-3.6-flash", "Gemini 3.6 Flash"],
+  ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"]
+];
+let geminiStatus = null;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -183,12 +194,16 @@ async function syncNow() {
   if (syncRunning) return { duplicate: true };
   syncRunning = true;
   state.sync.syncing = true;
+  state.sync.status = "syncing";
+  state.sync.attemptedAt = new Date().toISOString();
   state.sync.lastError = null;
   persist({ touch: false });
   render();
   try {
     if (!navigator.onLine) {
-      state.sync.lastError = "You are offline. Your data remains saved on this device.";
+      state.sync.status = "queued";
+      state.sync.queued = true;
+      state.sync.lastError = null;
       persist({ touch: false });
       return { queued: true };
     }
@@ -249,6 +264,8 @@ async function syncNow() {
     const uploaded = await uploadSyncFile(token, folder.id, envelope, remoteFile);
     state.sync.fileId = uploaded.id;
     state.sync.lastSuccessfulSync = new Date().toISOString();
+    state.sync.status = "synced";
+    state.sync.failedAt = null;
     state.sync.lastError = null;
     state.sync.queued = false;
     state.sync.syncing = false;
@@ -256,8 +273,10 @@ async function syncNow() {
     toast("Google Drive synchronization complete.", "celebration");
     return { success: true };
   } catch (error) {
+    state.sync.status = "failed";
+    state.sync.failedAt = new Date().toISOString();
     state.sync.lastError = error.message;
-    state.sync.queued = navigator.onLine ? false : true;
+    state.sync.queued = false;
     state.sync.syncing = false;
     persist({ touch: false });
     toast(`Google Drive sync failed: ${error.message}`, "error");
@@ -265,6 +284,7 @@ async function syncNow() {
   } finally {
     syncRunning = false;
     state.sync.syncing = false;
+    if (state.sync.status === "syncing") state.sync.status = "failed";
     render();
   }
 }
@@ -482,9 +502,11 @@ function renderDashboard() {
   const overall = pct(count, TASKS.length);
   const plan = schedulePlan().find(item => item.milestone.id === current.id);
   const daysLeft = daysUntil(plan.due) + 1;
-  const syncLabel = state.sync?.syncing ? "Syncing..." : state.sync?.lastSuccessfulSync
-    ? `Synced ${timestampLabel(state.sync.lastSuccessfulSync)}`
-    : state.sync?.queued ? "Offline changes queued" : "Not synced yet";
+  const syncLabel = state.sync?.status === "syncing" ? "Syncing..." :
+    state.sync?.status === "queued" ? "Queued (offline)" :
+    state.sync?.status === "failed" ? "Failed" :
+    state.sync?.status === "synced" ? `Synced ${timestampLabel(state.sync.lastSuccessfulSync)}` :
+    "Never synced";
   return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.", `<div class="sync-header"><button class="button ${state.sync?.syncing ? "button-secondary" : "button-primary"}" data-action="sync-now" ${state.sync?.syncing ? "disabled" : ""}>${icon("reports")} ${state.sync?.syncing ? "Syncing..." : "Sync now"}</button><small>${esc(syncLabel)}</small></div>`)}
     <div class="dashboard-grid">
       <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" style="--progress:${overall}%"><b>${overall}%</b></span></div><div class="progress-meta"><b>${count} completed</b><span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress")}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
@@ -668,17 +690,25 @@ function renderSettings() {
   const sync = normalizeSyncState(state).sync;
   const driveConfigured = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
   const driveStatus = !driveConfigured ? "Client ID not configured" : sync.connected ? "Ready to sync" : "Not connected";
-  const syncStatus = sync.syncing ? "Synchronizing..." : sync.lastSuccessfulSync ? `Last sync ${timestampLabel(sync.lastSuccessfulSync)}` : "No successful sync";
+  const syncStatus = sync.status === "syncing" ? "Synchronizing..." :
+    sync.status === "queued" ? "Queued (offline)" :
+    sync.status === "failed" ? `Failed · ${timestampLabel(sync.failedAt || sync.attemptedAt)}` :
+    sync.status === "synced" ? `Synced successfully · ${timestampLabel(sync.lastSuccessfulSync)}` :
+    "Never synced";
   const folderMarkup = sync.folderId
     ? `<a class="integration-folder" href="${esc(sync.folderUrl)}" target="_blank" rel="noopener noreferrer">${esc(sync.folderName || "Research Tracker")} ${icon("arrow")}</a>`
     : `<span class="muted">Folder not created yet</span>`;
+  const savedModelSupported = geminiCatalogue.some(([id]) => id === s.geminiModel);
+  const modelOptions = geminiCatalogue.map(([id, name]) =>
+    `<option value="${esc(id)}" ${s.geminiModel === id ? "selected" : ""}>${esc(name)} — ${esc(id)}</option>`
+  ).join("");
   return `${pageHeader("Settings", "Your profile, research schedule and local data controls.")}
     <div class="settings-grid"><form id="profile-form" class="card settings-card"><p class="eyebrow">PROFILE</p><h2>Researcher</h2><label class="field"><span>User name</span><input name="name" maxlength="80" value="${esc(s.name)}" placeholder="Your name"></label><label class="field"><span>Registration number</span><input name="registration" maxlength="80" value="${esc(s.registration)}" placeholder="Optional"></label><button class="button button-primary">Save profile</button></form>
     <form id="appearance-form" class="card settings-card"><p class="eyebrow">APPEARANCE</p><h2>Make it yours</h2><label class="field"><span>Theme</span><select name="theme"><option value="light" ${s.theme === "light" ? "selected" : ""}>Light</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>Dark</option></select></label><fieldset class="accent-options"><legend>Accent colour</legend>${[["#3157D5","Cobalt"],["#6557C8","Indigo"],["#239E9A","Teal"],["#D94B55","Coral"]].map(([value,label]) => `<label class="accent-option" style="--swatch:${value}"><input type="radio" name="accent" value="${value}" ${s.accent.toUpperCase() === value ? "checked" : ""}><span class="accent-swatch"></span><span>${label}</span></label>`).join("")}</fieldset><button class="button button-primary">Save appearance</button></form>
     <form id="schedule-form" class="card settings-card wide"><p class="eyebrow">RESEARCH SCHEDULE</p><h2>Project dates and allocation</h2><p class="muted">Changing these values affects planned dates only. Completion history is preserved.</p><div class="form-grid"><label class="field"><span>Start date</span><input type="date" name="startDate" value="${esc(s.startDate)}" required></label><label class="field"><span>Main deadline</span><input type="date" name="deadline" value="${esc(s.deadline)}" required></label><label class="field"><span>Extension starts</span><input type="date" name="extensionStart" value="${esc(s.extensionStart)}" required></label><label class="field"><span>Extension ends</span><input type="date" name="extensionEnd" value="${esc(s.extensionEnd)}" required></label></div><label class="field"><span>Base allocation per milestone (calendar days)</span><input type="number" name="allocation" min="1" max="365" value="${Number(s.allocation)}" required></label><button class="button button-primary">Save schedule</button></form>
     <form id="shortcuts-form" class="card settings-card wide"><p class="eyebrow">AI SHORTCUTS</p><h2>Existing project conversations</h2><p class="muted">These are links only; no conversation URLs are invented or API integrations implied.</p>${[["qwenUrl", "Qwen project URL"], ["chatgptUrl", "ChatGPT project URL"], ["geminiUrl", "Gemini project URL"]].map(([key, label]) => `<label class="field"><span>${label}</span><input name="${key}" type="url" value="${esc(s[key])}" placeholder="https://"></label>`).join("")}<button class="button button-primary">Save links</button></form>
-    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected && driveConfigured ? "status-success" : driveConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Google account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured ? "Choose Sync now to authorize Google Drive and save a backup in your account." : "Set VITE_GOOGLE_CLIENT_ID to enable Google Drive synchronization."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="muted">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || !driveConfigured ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div><p class="muted">Access tokens remain in memory; synchronization starts only when you choose it.</p></section>
-    <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><label class="field"><span>Gemini model ID</span><input id="gemini-model" type="text" maxlength="128" value="${esc(s.geminiModel)}" placeholder="gemini-2.5-flash" aria-describedby="gemini-model-help"></label><p class="muted" id="gemini-model-help">Enter a Gemini model ID. This setting is saved locally and used for analysis requests.</p><div class="button-row"><button class="button button-secondary" type="button" data-action="test-gemini" ${!s.geminiModel || geminiTestResult?.testing ? "disabled" : ""}>${geminiTestResult?.testing ? "Testing..." : "Test connection"}</button></div><p id="gemini-test-result" class="${geminiTestResult ? `gemini-test-result ${geminiTestResult.success ? "status-success" : "status-warning"}` : "muted"}" role="status">${geminiTestResult ? esc(geminiTestResult.message) : "The API key remains on the server and is never returned to this page."}</p></section>
+    <section class="card settings-card wide" id="google-drive-settings"><p class="eyebrow">INTEGRATIONS</p><h2>Google Drive synchronization</h2><div class="integration-status"><span>Connection</span><span class="status-pill ${sync.connected && driveConfigured ? "status-success" : driveConfigured ? "status-neutral" : "status-warning"}">${driveStatus}</span></div>${sync.accountEmail ? `<p class="muted">Google account: <strong>${esc(sync.accountName || "")} ${esc(sync.accountEmail)}</strong></p>` : `<p class="muted">${driveConfigured ? "Choose Sync now to authorize Google Drive and save a backup in your account." : "Set VITE_GOOGLE_CLIENT_ID to enable Google Drive synchronization."}</p>`}<div class="drive-folder"><span>Dedicated folder</span>${folderMarkup}</div><div class="integration-status"><span>Synchronization</span><span class="status-pill ${sync.status === "failed" ? "status-warning" : sync.status === "synced" ? "status-success" : "status-neutral"}">${esc(syncStatus)}</span></div>${sync.lastError ? `<p class="integration-error" role="alert">${esc(sync.lastError)}</p>` : ""}${sync.lastSuccessfulSync ? `<p class="muted">Last successful sync: ${timestampLabel(sync.lastSuccessfulSync)}</p>` : ""}${sync.pendingConflict ? `<p class="integration-warning">A record-level conflict was detected and merged safely. Review the local data before disconnecting.</p>` : ""}<div class="button-row"><button class="button ${sync.connected ? "button-secondary" : "button-primary"}" type="button" data-action="${sync.connected ? "sync-now" : "connect-drive"}" ${sync.syncing || !driveConfigured ? "disabled" : ""}>${sync.syncing ? "Syncing..." : sync.connected ? "Sync now" : "Connect Google Drive"}</button>${sync.connected ? `<button class="button button-danger-quiet" type="button" data-action="disconnect-drive">Disconnect</button>` : ""}</div><p class="muted">Access tokens remain in memory; synchronization starts only when you choose it.</p></section>
+    <section class="card settings-card wide" id="gemini-settings"><p class="eyebrow">AI RESOURCE EXTRACTION</p><h2>Gemini analysis</h2><label class="field"><span>Curated free-tier Gemini model</span><select id="gemini-model" aria-describedby="gemini-model-help"><option value="">Select a supported model</option>${modelOptions}</select></label><p class="muted" id="gemini-model-help">${s.geminiModel && !savedModelSupported ? "Your saved model is no longer supported. Select a valid curated model." : "The selected model is saved locally and used for analysis requests."}</p>${geminiStatus?.discovery?.error ? `<p class="integration-warning">${esc(geminiStatus.discovery.error)} Curated models remain available.</p>` : ""}<div class="button-row"><button class="button button-secondary" type="button" data-action="test-gemini" ${!savedModelSupported || geminiTestResult?.testing ? "disabled" : ""}>${geminiTestResult?.testing ? "Testing..." : "Test connection"}</button></div><p id="gemini-test-result" class="${geminiTestResult ? `gemini-test-result ${geminiTestResult.success ? "status-success" : "status-warning"}` : "muted"}" role="status">${geminiTestResult ? esc(geminiTestResult.message) : "The API key remains on the server and is never returned to this page."}</p></section>
     <section class="card settings-card wide"><p class="eyebrow">REMINDERS</p><h2>Daily reminder</h2><label class="check-setting"><input id="reminder-enabled" type="checkbox" ${s.reminderEnabled ? "checked" : ""}> Enable an in-app daily reminder</label><label class="field"><span>Reminder time</span><input id="reminder-time" type="time" value="${esc(s.reminderTime)}"></label><button class="button button-secondary" data-action="save-reminder">Save reminder</button><p class="muted">Reminder display is local to this open app; browser notifications are not configured in this build.</p></section>
     <section class="card settings-card wide"><p class="eyebrow">DATA MANAGEMENT</p><h2>Your data stays yours</h2><p class="muted">Export a versioned JSON backup or replace this device's data from a validated backup. No credentials are included.</p><div class="button-row"><button class="button button-secondary" data-action="export">Export all data</button><label class="button button-secondary file-button">Import backup<input type="file" id="import-file" accept="application/json,.json" hidden></label><button class="button button-danger-quiet" data-action="clear-data">Clear local data</button></div><p class="privacy-note">Research data is stored locally using IndexedDB. Optional Google Drive sync sends the synchronization file to your Google account. Optional Gemini analysis sends the submitted URL and fetched resource text/PDF to the server and Google Gemini. External conversation shortcuts open third-party sites only when you choose them. No advertising or analytics is built into this app.</p></section>
     <section class="card settings-card wide about-card"><p class="eyebrow">ABOUT</p><h2>My Project</h2><p>Personal research tracker · Version 1.0.0</p><p class="muted">Research title: Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.</p><p>Browser origin storage (estimate): <strong id="storage-usage">Measuring…</strong></p><p class="muted">Local-first data remains in this browser profile. Google Drive sync is optional and account-bound. Gemini resource analysis is optional and uses the server-side API key; the submitted URL and fetched content are processed by Google Gemini. External conversation shortcuts open third-party sites only when you choose them.</p></section></div>`;
@@ -849,6 +879,7 @@ function setPage(next) {
   const navigate = () => {
     page = next;
     render({ animatePage: true });
+    if (next === "settings") loadGeminiStatus();
     window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
   clearTimeout(pageTransitionTimer);
@@ -857,6 +888,19 @@ function setPage(next) {
     pageTransitionTimer = setTimeout(navigate, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 320);
   } else {
     navigate();
+  }
+
+  async function loadGeminiStatus() {
+    try {
+      const response = await fetch("/api/gemini/status", { cache: "no-store" });
+      const payload = await response.json();
+      if (!response.ok || !Array.isArray(payload.catalogue)) return;
+      geminiStatus = payload;
+      geminiCatalogue = payload.catalogue.map(model => [model.id, model.name]);
+      if (page === "settings") render();
+    } catch {
+      geminiStatus = { discovery: { error: "Live model discovery failed." } };
+    }
   }
 }
 

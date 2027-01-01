@@ -1,3 +1,16 @@
+export const GEMINI_FREE_MODELS = Object.freeze([
+  Object.freeze({ id: "gemini-helium", name: "Gemini Helium" }),
+  Object.freeze({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }),
+  Object.freeze({ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }),
+  Object.freeze({ id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" }),
+  Object.freeze({ id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite" })
+]);
+const SUPPORTED = new Set(GEMINI_FREE_MODELS.map(model => model.id));
+
+export function isSupportedGeminiModel(modelId) {
+  return typeof modelId === "string" && SUPPORTED.has(modelId);
+}
+
 export function isValidGeminiModel(modelId) {
   return typeof modelId === "string" &&
     /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(modelId);

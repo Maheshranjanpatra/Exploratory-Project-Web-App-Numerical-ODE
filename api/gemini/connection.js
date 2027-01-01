@@ -1,4 +1,4 @@
-import { generateGeminiContent, isValidGeminiModel } from "./_models.js";
+import { generateGeminiContent, isSupportedGeminiModel } from "./_models.js";
 
 function response(res, body, status = 200) {
   res.statusCode = status;
@@ -26,9 +26,9 @@ export default async function handler(request, res) {
     return response(res, { error: "GEMINI_API_KEY is not configured on this deployment.", code: "GEMINI_MISSING_API_KEY" }, 503);
   }
   const model = input && typeof input === "object" && typeof input.model === "string" ? input.model : "";
-  if (!isValidGeminiModel(model)) {
+  if (!isSupportedGeminiModel(model)) {
     return response(res, {
-      error: "A valid Gemini model ID is required (for example, gemini-2.5-flash).",
+      error: "Select one of the curated free-tier Gemini models.",
       code: "GEMINI_UNSUPPORTED_MODEL"
     }, 400);
   }

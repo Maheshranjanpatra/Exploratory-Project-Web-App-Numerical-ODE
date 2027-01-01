@@ -1,6 +1,6 @@
 import dns from "node:dns/promises";
 import { Agent, fetch as undiciFetch } from "undici";
-import { generateGeminiContent, isValidGeminiModel } from "./gemini/_models.js";
+import { generateGeminiContent, isSupportedGeminiModel } from "./gemini/_models.js";
 
 const PRIVATE_HOSTS = new Set(["localhost", "localhost.localdomain", "0.0.0.0"]);
 const RATE_LIMIT = new Map();
@@ -271,9 +271,9 @@ export default async function handler(request, response) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return jsonResponse(response, { error: "GEMINI_API_KEY is not configured on this deployment.", code: "GEMINI_MISSING_API_KEY" }, 503);
   const model = typeof input.model === "string" ? input.model : "";
-  if (!isValidGeminiModel(model)) {
+  if (!isSupportedGeminiModel(model)) {
     return jsonResponse(response, {
-      error: "A valid Gemini model ID is required (for example, gemini-2.5-flash).",
+      error: "Select one of the curated free-tier Gemini models.",
       code: "GEMINI_UNSUPPORTED_MODEL"
     }, 400);
   }

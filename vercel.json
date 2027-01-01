@@ -5,6 +5,7 @@
   ],
   "functions": {
     "api/gemini.js": { "maxDuration": 10 },
-    "api/gemini/connection.js": { "maxDuration": 10 }
+    "api/gemini/connection.js": { "maxDuration": 10 },
+    "api/gemini/status.js": { "maxDuration": 10 }
   }
 }

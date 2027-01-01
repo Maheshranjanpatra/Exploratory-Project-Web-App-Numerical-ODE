@@ -1,4 +1,4 @@
-const CACHE = "my-project-shell-v6";
+const CACHE = "my-project-shell-v7";
 
 async function precacheAppShell() {
   const cache = await caches.open(CACHE);

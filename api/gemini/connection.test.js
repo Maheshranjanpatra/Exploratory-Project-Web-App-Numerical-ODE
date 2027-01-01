@@ -21,7 +21,7 @@ test("connection test reports missing server API key", async t => {
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = previousKey;
   });
-  const response = await invoke({ model: "gemini-2.5-flash" });
+  const response = await invoke({ model: "gemini-helium" });
   assert.equal(response.statusCode, 503);
   assert.equal((await response.json()).code, "GEMINI_MISSING_API_KEY");
 });
@@ -31,7 +31,7 @@ test("connection test makes a real-shaped request and never returns its API key"
   const previousFetch = globalThis.fetch;
   process.env.GEMINI_API_KEY = "server-test-secret";
   globalThis.fetch = async (url, options) => {
-    assert.match(url, /gemini-2\.5-flash:generateContent/);
+    assert.match(url, /gemini-helium:generateContent/);
     assert.equal(options.headers["x-goog-api-key"], "server-test-secret");
     return new Response(JSON.stringify({
       candidates: [{ content: { parts: [{ text: "OK" }] } }]
@@ -42,10 +42,10 @@ test("connection test makes a real-shaped request and never returns its API key"
     else process.env.GEMINI_API_KEY = previousKey;
     globalThis.fetch = previousFetch;
   });
-  const response = await invoke({ model: "gemini-2.5-flash" });
+  const response = await invoke({ model: "gemini-helium" });
   const result = await response.json();
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(result, { success: true, model: "gemini-2.5-flash" });
+  assert.deepEqual(result, { success: true, model: "gemini-helium" });
   assert.equal(JSON.stringify(result).includes("server-test-secret"), false);
 });
 
