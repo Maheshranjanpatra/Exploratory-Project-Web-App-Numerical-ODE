@@ -34,14 +34,18 @@ export default async function handler(request, res) {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8500);
+  const timeout = setTimeout(() => controller.abort(), 12000);
   try {
     const payload = await generateGeminiContent({
       apiKey,
       model,
       signal: controller.signal,
-      contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 4 }
+      contents: [{ role: "user", parts: [{ text: "Reply with exactly OK." }] }],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 128,
+        thinkingConfig: { thinkingBudget: 0 }
+      }
     });
     const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
     if (!text) {

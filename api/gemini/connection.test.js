@@ -33,6 +33,9 @@ test("connection test makes a real-shaped request and never returns its API key"
   globalThis.fetch = async (url, options) => {
     assert.match(url, /gemini-helium:generateContent/);
     assert.equal(options.headers["x-goog-api-key"], "server-test-secret");
+    const body = JSON.parse(options.body);
+    assert.equal(body.generationConfig.maxOutputTokens, 128);
+    assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
     return new Response(JSON.stringify({
       candidates: [{ content: { parts: [{ text: "OK" }] } }]
     }), { status: 200 });

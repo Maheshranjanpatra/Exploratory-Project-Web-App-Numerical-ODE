@@ -47,12 +47,20 @@ export async function generateGeminiContent({ apiKey, model, contents, generatio
       body: JSON.stringify({ contents, ...(generationConfig ? { generationConfig } : {}) })
     });
   } catch (error) {
-    if (error.name === "AbortError") {
+    if (error.name === "AbortError" || error.name === "TimeoutError") {
       throw Object.assign(new Error("Gemini request timed out."), { status: 504, code: "GEMINI_TIMEOUT" });
     }
     throw Object.assign(new Error("Gemini network request failed."), { status: 502, code: "GEMINI_NETWORK_ERROR" });
   }
-  const payload = await response.json().catch(() => ({}));
+  let payload;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    if (error.name === "AbortError" || error.name === "TimeoutError") {
+      throw Object.assign(new Error("Gemini request timed out."), { status: 504, code: "GEMINI_TIMEOUT" });
+    }
+    payload = {};
+  }
   if (!response.ok) {
     const classified = classifyGeminiProviderError(response.status, payload);
     throw Object.assign(new Error(classified.error), { status: classified.status, code: classified.code });

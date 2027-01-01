@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import handler from "./gemini.js";
+import handler, { RESOURCE_RESPONSE_JSON_SCHEMA } from "./gemini.js";
 
 function invoke({ method = "POST", body = {} } = {}) {
   const response = {
@@ -39,4 +39,12 @@ test("Gemini API uses a Node response and rejects non-POST requests", async () =
   const response = await invoke({ method: "GET" });
   assert.equal(response.statusCode, 405);
   assert.equal(response.headers["Content-Type"], "application/json");
+});
+
+test("resource response schema uses JSON Schema null unions", () => {
+  const title = RESOURCE_RESPONSE_JSON_SCHEMA.properties.metadata.properties.title;
+  const year = RESOURCE_RESPONSE_JSON_SCHEMA.properties.metadata.properties.publicationYear;
+  assert.equal(title.anyOf[1].type, "null");
+  assert.equal(year.anyOf[1].type, "null");
+  assert.equal("type" in title, false);
 });

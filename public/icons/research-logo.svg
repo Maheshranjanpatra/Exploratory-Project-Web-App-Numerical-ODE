@@ -6,10 +6,10 @@
       <stop offset="1" stop-color="#121a2b"/>
     </linearGradient>
     <linearGradient id="mark" x1="96" y1="120" x2="306" y2="284" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#4d9fe8"/>
-      <stop offset=".35" stop-color="#3157d5"/>
-      <stop offset=".68" stop-color="#6557c8"/>
-      <stop offset="1" stop-color="#8b6bd6"/>
+      <stop stop-color="#ffffff"/>
+      <stop offset=".35" stop-color="#ffffff"/>
+      <stop offset=".68" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff"/>
     </linearGradient>
     <radialGradient id="aura" cx="0" cy="0" r="1" gradientTransform="matrix(0 193 -193 0 200 198)" gradientUnits="userSpaceOnUse">
       <stop stop-color="#3157d5" stop-opacity=".24"/>

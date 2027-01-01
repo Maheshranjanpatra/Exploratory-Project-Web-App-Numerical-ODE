@@ -241,6 +241,46 @@ function jsonResponse(response, body, status = 200) {
   response.end(JSON.stringify(body));
 }
 
+export const RESOURCE_RESPONSE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    metadata: {
+      type: "object",
+      properties: {
+        title: { anyOf: [{ type: "string" }, { type: "null" }] },
+        authors: { type: "array", items: { type: "string" } },
+        author: { anyOf: [{ type: "string" }, { type: "null" }] },
+        description: { anyOf: [{ type: "string" }, { type: "null" }] },
+        abstract: { anyOf: [{ type: "string" }, { type: "null" }] },
+        publicationYear: { anyOf: [{ type: "integer" }, { type: "null" }] },
+        publicationDate: { anyOf: [{ type: "string" }, { type: "null" }] },
+        publisher: { anyOf: [{ type: "string" }, { type: "null" }] },
+        journalName: { anyOf: [{ type: "string" }, { type: "null" }] },
+        doi: { anyOf: [{ type: "string" }, { type: "null" }] },
+        isbn: { anyOf: [{ type: "string" }, { type: "null" }] },
+        type: { type: "string" },
+        subject: { anyOf: [{ type: "string" }, { type: "null" }] },
+        keywords: { type: "array", items: { type: "string" } },
+        sourceName: { anyOf: [{ type: "string" }, { type: "null" }] },
+        language: { anyOf: [{ type: "string" }, { type: "null" }] },
+        url: { anyOf: [{ type: "string" }, { type: "null" }] }
+      },
+      required: ["title", "authors", "description", "type", "url"]
+    },
+    verification: {
+      type: "object",
+      properties: {
+        confidence: { type: "string", enum: ["high", "medium", "low", "unavailable"] },
+        verifiedFields: { type: "array", items: { type: "string" } },
+        unavailableFields: { type: "array", items: { type: "string" } },
+        notes: { anyOf: [{ type: "string" }, { type: "null" }] }
+      },
+      required: ["confidence", "verifiedFields", "unavailableFields"]
+    }
+  },
+  required: ["metadata", "verification"]
+};
+
 function requestBody(request, maxBytes) {
   let input;
   try {
@@ -278,7 +318,7 @@ export default async function handler(request, response) {
     }, 400);
   }
 
-  const sharedDeadline = AbortSignal.timeout(8500);
+  const sharedDeadline = AbortSignal.timeout(30000);
   let fetched;
   try {
     fetched = await fetchSafely(input.url, sharedDeadline);
@@ -334,37 +374,7 @@ export default async function handler(request, response) {
       generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
-          responseSchema: {
-            type: "object",
-            properties: {
-              metadata: {
-                type: "object",
-                properties: {
-                  title: { type: ["string", "null"] }, authors: { type: "array", items: { type: "string" } },
-                  author: { type: ["string", "null"] }, description: { type: ["string", "null"] },
-                  abstract: { type: ["string", "null"] }, publicationYear: { type: ["integer", "null"] },
-                  publicationDate: { type: ["string", "null"] }, publisher: { type: ["string", "null"] },
-                  journalName: { type: ["string", "null"] }, doi: { type: ["string", "null"] },
-                  isbn: { type: ["string", "null"] }, type: { type: "string" },
-                  subject: { type: ["string", "null"] }, keywords: { type: "array", items: { type: "string" } },
-                  sourceName: { type: ["string", "null"] }, language: { type: ["string", "null"] },
-                  url: { type: ["string", "null"] }
-                },
-                required: ["title", "authors", "description", "type", "url"]
-              },
-              verification: {
-                type: "object",
-                properties: {
-                  confidence: { type: "string", enum: ["high", "medium", "low", "unavailable"] },
-                  verifiedFields: { type: "array", items: { type: "string" } },
-                  unavailableFields: { type: "array", items: { type: "string" } },
-                  notes: { type: ["string", "null"] }
-                },
-                required: ["confidence", "verifiedFields", "unavailableFields"]
-              }
-            },
-            required: ["metadata", "verification"]
-          }
+          responseJsonSchema: RESOURCE_RESPONSE_JSON_SCHEMA
       }
     });
   } catch (error) {

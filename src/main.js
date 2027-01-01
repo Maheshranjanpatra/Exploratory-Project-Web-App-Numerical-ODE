@@ -108,6 +108,7 @@ const defaults = {
     geminiModel: "",
     reminderEnabled: false, reminderTime: "18:00", sidebarCollapsed: false
   }
+
 };
 
 let state = structuredClone(defaults);
@@ -124,6 +125,9 @@ let resourceType = "all";
 let drawerOpen = false;
 let persistTimer;
 let pageTransitionTimer;
+let pageEntranceEnabled = false;
+let dashboardEntrancePlayed = false;
+let accentTransitionTimer;
 let completionCelebration = null;
 let syncRunning = false;
 let geminiTestResult = null;
@@ -135,6 +139,31 @@ let geminiCatalogue = [
   ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"]
 ];
 let geminiStatus = null;
+
+function countUp(node, target, duration = 650) {
+  const start = performance.now();
+  const tick = now => {
+    const progress = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    node.textContent = String(Math.round(target * eased));
+    if (progress < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function playDashboardEntrance() {
+  if (dashboardEntrancePlayed) return;
+  dashboardEntrancePlayed = true;
+  document.querySelectorAll("[data-count-up]").forEach(node =>
+    countUp(node, Number(node.dataset.countUp))
+  );
+  document.querySelectorAll("[data-fill]").forEach(node => {
+    requestAnimationFrame(() => {
+      if (node.classList.contains("circle-progress")) node.style.setProperty("--progress", node.dataset.fill);
+      else node.style.width = node.dataset.fill;
+    });
+  });
+}
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -335,6 +364,40 @@ async function removeGoogleDriveConnection() {
 
 const icon = (name, className = "") =>
   `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+let researchLogoSequence = 0;
+const researchLogo = () => {
+  const id = `research-logo-${++researchLogoSequence}`;
+  return `<svg class="brand-mark" viewBox="0 0 400 400" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="${id}-frame" x1="52" y1="42" x2="351" y2="360" gradientUnits="userSpaceOnUse">
+        <stop stop-color="color-mix(in oklch, var(--accent) 35%, #101827)"/>
+        <stop offset=".52" stop-color="#192337"/><stop offset="1" stop-color="#121a2b"/>
+      </linearGradient>
+      <linearGradient id="${id}-mark" x1="96" y1="120" x2="306" y2="284" gradientUnits="userSpaceOnUse">
+        <stop stop-color="var(--accent-ink)"/><stop offset=".35" stop-color="var(--accent)"/>
+        <stop offset=".68" stop-color="var(--indigo)"/><stop offset="1" stop-color="var(--violet)"/>
+      </linearGradient>
+      <radialGradient id="${id}-aura" cx="0" cy="0" r="1" gradientTransform="matrix(0 193 -193 0 200 198)" gradientUnits="userSpaceOnUse">
+        <stop stop-color="var(--accent)" stop-opacity=".24"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="${id}-glow" x="48" y="71" width="304" height="270" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+        <feGaussianBlur stdDeviation="9"/>
+      </filter>
+      <clipPath id="${id}-clip"><rect x="18" y="18" width="364" height="364" rx="92"/></clipPath>
+    </defs>
+    <g clip-path="url(#${id}-clip)">
+      <rect x="18" y="18" width="364" height="364" rx="92" fill="url(#${id}-frame)"/>
+      <rect x="18" y="18" width="364" height="364" fill="url(#${id}-aura)"/>
+      <g stroke="#91acd8" stroke-opacity=".13"><path d="M92 310V92h216v218H92Z"/><path d="M146 92v218m108-218v218M92 146h216M92 254h216"/></g>
+      <path class="logo-curve" d="M95 290V139c0-17 22-24 32-10l54 77c9 13 29 13 38 0l54-77c10-14 32-7 32 10v151" stroke="url(#${id}-mark)" stroke-linecap="round" stroke-linejoin="round" stroke-width="15"/>
+      <path d="M83 253c38 0 47-23 67-23 21 0 23 19 43 19 25 0 34-48 59-48 19 0 29 15 65 15" stroke="var(--mint)" stroke-linecap="round" stroke-opacity=".88" stroke-width="4"/>
+      <path d="M83 253c38 0 47-23 67-23 21 0 23 19 43 19 25 0 34-48 59-48 19 0 29 15 65 15" stroke="url(#${id}-mark)" stroke-linecap="round" stroke-width="7" filter="url(#${id}-glow)" opacity=".8"/>
+      <circle class="logo-dot" cx="150" cy="230" r="5" fill="var(--mint)"/><circle class="logo-dot" cx="252" cy="201" r="5" fill="var(--accent)"/><circle class="logo-dot" cx="317" cy="216" r="5" fill="var(--violet)"/>
+      <circle cx="200" cy="200" r="144" stroke="#91acd8" stroke-opacity=".1"/>
+    </g>
+    <rect x="18.75" y="18.75" width="362.5" height="362.5" rx="91.25" stroke="#8ba7df" stroke-opacity=".42" stroke-width="1.5"/>
+  </svg>`;
+};
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 }[char]));
@@ -419,26 +482,171 @@ function dayMessage() {
   return MOTIVATION[dayNumber % MOTIVATION.length];
 }
 
+const toastQueue = [];
+let visibleToastCount = 0;
+let toastSequence = 0;
+
 function toast(message, type = "success", recovery = null) {
-  const node = document.createElement("div");
-  node.className = `toast toast-${type}`;
-  node.setAttribute("role", type === "error" ? "alert" : "status");
-  node.innerHTML = type === "error"
-    ? `<span class="toast-icon">${icon("error")}</span><div class="toast-copy"><b class="toast-title">ERROR</b><span>${esc(message)}</span>${recovery ? `<button class="toast-action" type="button">${esc(recovery.label)}</button>` : ""}</div><button class="toast-dismiss" type="button" aria-label="Dismiss error">${icon("close")}</button>`
-    : `${icon("check")}<span>${esc(message)}</span>${type === "celebration" ? '<span class="toast-particles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>' : ""}`;
-  let stack = document.querySelector("#toasts");
-  if (!stack) {
-    stack = Object.assign(document.createElement("div"), { id: "toasts", className: "toast-stack" });
-    stack.setAttribute("aria-live", "polite");
-    document.body.append(stack);
-  }
-  stack.append(node);
-  if (type !== "error") setTimeout(() => node.remove(), 3300);
-  node.querySelector(".toast-dismiss")?.addEventListener("click", () => node.remove());
-  node.querySelector(".toast-action")?.addEventListener("click", () => {
-    node.remove();
-    recovery.run();
-  });
+  const allowedTypes = new Set(["success", "error", "info", "warning", "celebration", "loading"]);
+  const entry = {
+    id: ++toastSequence,
+    message,
+    type: allowedTypes.has(type) ? type : "success",
+    recovery,
+    handle: null,
+    handleReady: null,
+    pendingUpdate: null
+  };
+  entry.handle = {
+    success: message => {
+      if (entry.handleReady) entry.handleReady.success(message);
+      else entry.pendingUpdate = { type: "success", message };
+    },
+    error: message => {
+      if (entry.handleReady) entry.handleReady.error(message);
+      else entry.pendingUpdate = { type: "error", message };
+    },
+    dismiss: () => {
+      if (entry.handleReady) entry.handleReady.dismiss();
+      else entry.pendingUpdate = { type: "dismiss" };
+    }
+  };
+  const show = currentEntry => {
+    let stack = document.querySelector("#toasts");
+    if (!stack) {
+      stack = Object.assign(document.createElement("div"), { id: "toasts", className: "toast-stack" });
+      stack.setAttribute("aria-live", "polite");
+      document.body.append(stack);
+    }
+    const titleMap = {
+      success: "SUCCESS", error: "ERROR", info: "INFORMATION",
+      warning: "WARNING", celebration: "CELEBRATION", loading: "WORKING"
+    };
+    const iconMap = {
+      success: "check", error: "error", info: "check",
+      warning: "error", celebration: "check", loading: "clock"
+    };
+    const node = document.createElement("div");
+    node.className = `toast toast-${currentEntry.type}`;
+    node.dataset.toastId = String(currentEntry.id);
+    node.setAttribute("role", currentEntry.type === "error" ? "alert" : "status");
+    node.tabIndex = -1;
+    node.innerHTML = `<span class="toast-icon">${icon(iconMap[currentEntry.type])}</span><div class="toast-copy"><b class="toast-title">${titleMap[currentEntry.type]}</b><span class="toast-message">${esc(currentEntry.message)}</span>${currentEntry.recovery ? `<button class="toast-action" type="button">${esc(currentEntry.recovery.label)}</button>` : ""}</div><button class="toast-dismiss" type="button" aria-label="Dismiss notification">${icon("close")}</button><span class="toast-countdown" aria-hidden="true"></span>`;
+    stack.append(node);
+    visibleToastCount += 1;
+    const durationMap = { success: 4000, info: 4000, warning: 6000, error: 8000, celebration: 4000 };
+    let duration = durationMap[currentEntry.type] || 0;
+    let remaining = duration;
+    let startedAt = 0;
+    let timer = null;
+    let paused = false;
+    let dismissed = false;
+    let touchStartY = null;
+    const countdown = node.querySelector(".toast-countdown");
+    const updateCountdown = () => {
+      if (countdown) countdown.style.transform = `scaleX(${duration ? Math.max(0, remaining / duration) : 0})`;
+    };
+    const clearTimer = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+    };
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimer();
+      node.classList.add("toast-out");
+      setTimeout(() => {
+        node.remove();
+        visibleToastCount -= 1;
+        const queued = toastQueue.shift();
+        if (queued) showEntry(queued);
+      }, 180);
+    };
+    const startTimer = () => {
+      clearTimer();
+      if (!duration || currentEntry.type === "loading" || paused || document.hidden) return;
+      startedAt = Date.now();
+      timer = setInterval(() => {
+        const now = Date.now();
+        remaining = Math.max(0, remaining - (now - startedAt));
+        startedAt = now;
+        updateCountdown();
+        if (remaining <= 0) dismiss();
+      }, 50);
+    };
+    const pause = () => {
+      if (paused || !timer) return;
+      paused = true;
+      remaining = Math.max(0, remaining - (Date.now() - startedAt));
+      clearTimer();
+      updateCountdown();
+    };
+    const resume = () => {
+      if (!paused) return;
+      paused = false;
+      startTimer();
+    };
+    const update = (nextType, nextMessage) => {
+      currentEntry.type = nextType;
+      currentEntry.message = nextMessage;
+      node.className = `toast toast-${nextType}`;
+      node.querySelector(".toast-title").textContent = titleMap[nextType];
+      node.querySelector(".toast-message").textContent = nextMessage;
+      node.querySelector(".toast-icon").innerHTML = icon(iconMap[nextType]);
+      duration = durationMap[nextType] || 0;
+      remaining = duration;
+      paused = false;
+      updateCountdown();
+      startTimer();
+    };
+    node.addEventListener("mouseenter", pause);
+    node.addEventListener("mouseleave", resume);
+    node.addEventListener("focusin", pause);
+    node.addEventListener("focusout", resume);
+    node.addEventListener("pointerdown", event => {
+      touchStartY = event.clientY;
+      pause();
+    });
+    node.addEventListener("pointerup", event => {
+      if (touchStartY !== null && touchStartY - event.clientY > 35) dismiss();
+      touchStartY = null;
+      resume();
+    });
+    node.addEventListener("pointercancel", () => {
+      touchStartY = null;
+      resume();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) pause();
+      else resume();
+    });
+    node.querySelector(".toast-dismiss")?.addEventListener("click", dismiss);
+    node.querySelector(".toast-action")?.addEventListener("click", () => {
+      dismiss();
+      currentEntry.recovery?.run();
+    });
+    updateCountdown();
+    startTimer();
+    const handle = {
+      success: nextMessage => update("success", nextMessage),
+      error: nextMessage => update("error", nextMessage),
+      dismiss
+    };
+    currentEntry.handleReady = handle;
+    if (currentEntry.pendingUpdate?.type === "success") handle.success(currentEntry.pendingUpdate.message);
+    if (currentEntry.pendingUpdate?.type === "error") handle.error(currentEntry.pendingUpdate.message);
+    if (currentEntry.pendingUpdate?.type === "dismiss") handle.dismiss();
+    currentEntry.pendingUpdate = null;
+    return handle;
+  };
+  const showEntry = queued => {
+    if (visibleToastCount < 3) return show(queued);
+    toastQueue.push(queued);
+    return null;
+  };
+  if (visibleToastCount < 3) return show(entry);
+  toastQueue.push(entry);
+  return entry.handle;
 }
 
 const focusField = (formId, name) => () =>
@@ -447,6 +655,9 @@ const focusField = (formId, name) => () =>
 function applyTheme() {
   document.documentElement.dataset.theme = state.settings.theme;
   document.documentElement.style.setProperty("--accent", state.settings.accent);
+  document.documentElement.classList.add("accent-transition");
+  clearTimeout(accentTransitionTimer);
+  accentTransitionTimer = setTimeout(() => document.documentElement.classList.remove("accent-transition"), 320);
   const accentInk = state.settings.theme === "dark"
     ? `color-mix(in oklch, ${state.settings.accent} 66%, white)`
     : ({
@@ -457,8 +668,19 @@ function applyTheme() {
       }[state.settings.accent] || state.settings.accent);
   document.documentElement.style.setProperty("--accent-ink", accentInk);
   document.documentElement.style.setProperty("--accent-icon", accentInk);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content",
-    state.settings.theme === "dark" ? "#0F1523" : "#F7F8FC");
+  const themeColor = state.settings.theme === "dark"
+    ? `color-mix(in oklch, ${state.settings.accent} 18%, #0F1523)`
+    : `color-mix(in oklch, ${state.settings.accent} 8%, #F7F8FC)`;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
+  const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="${state.settings.accent}"/><path d="M13 46V20c0-4 5-5 7-2l8 11c2 3 6 3 8 0l8-11c2-3 7-2 7 2v26" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/><circle cx="23" cy="37" r="2" fill="#b8f2d0"/><circle cx="41" cy="31" r="2" fill="#b8f2d0"/></svg>`;
+  let favicon = document.querySelector("link[data-dynamic-favicon]");
+  if (!favicon) {
+    favicon = document.createElement("link");
+    favicon.rel = "icon";
+    favicon.dataset.dynamicFavicon = "true";
+    document.head.append(favicon);
+  }
+  favicon.href = `data:image/svg+xml,${encodeURIComponent(faviconSvg)}`;
 }
 
 function shell() {
@@ -466,7 +688,7 @@ function shell() {
   return `<div class="app-shell ${drawerOpen ? "drawer-open" : ""} ${state.settings.sidebarCollapsed ? "sidebar-collapsed" : ""}">
     <button class="drawer-scrim" data-action="close-drawer" aria-label="Close navigation"></button>
     <aside class="sidebar" aria-label="Main navigation">
-      <a class="brand" href="#" data-page="dashboard"><img class="brand-mark" src="/icons/research-logo.svg" alt=""><span class="brand-copy">My Project<small>Research tracker</small></span></a>
+      <a class="brand" href="#" data-page="dashboard">${researchLogo()}<span class="brand-copy">My Project<small>Research tracker</small></span></a>
       <nav class="nav-list ${navItems.some(item => item[0] === page) ? "has-active" : ""}" aria-label="Primary sections" style="--active-index:${navItems.findIndex(item => item[0] === page)}">${navItems.map(([id, label]) => `<button class="nav-item ${page === id ? "active" : ""}" data-page="${id}" aria-label="${label}" ${page === id ? 'aria-current="page"' : ""}>${icon(id)}<span class="nav-label">${label}</span>${id === "tasks" ? `<span class="nav-count">${totalDone()}/${TASKS.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="nav-personal"><span class="eyebrow">PERSONAL</span><button class="nav-item ${page === "diary" ? "active" : ""}" data-page="diary" aria-label="Diary" ${page === "diary" ? 'aria-current="page"' : ""}>${icon("diary")}<span class="nav-label">Diary</span></button></div>
       <div class="sidebar-note"><span class="eyebrow">TODAY'S NOTE</span><p>${esc(dayMessage())}</p></div>
@@ -493,8 +715,8 @@ function pageHeader(title, subtitle, action = "") {
   return `<div class="page-heading"><div><p class="eyebrow">MY PROJECT · RESEARCH TRACKER</p><h1>${title}</h1><p class="muted">${subtitle}</p></div>${action}</div>`;
 }
 
-function progressBar(value, label = "Progress") {
-  return `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="100"><span style="width:${value}%"></span></div>`;
+function progressBar(value, label = "Progress", animate = false) {
+  return `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="100"><span data-fill="${value}%" style="width:${animate ? 0 : value}%"></span></div>`;
 }
 
 function renderDeadlineBanner() {
@@ -510,7 +732,7 @@ function renderCompletionDialog() {
   const milestone = ROADMAP.find(item => item.id === completionCelebration);
   if (!milestone) return "";
   const next = ROADMAP[milestone.order];
-  return `<dialog class="completion-dialog" id="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-description">
+  return `<dialog class="completion-dialog rich-celebration" id="completion-dialog" aria-labelledby="completion-title" aria-describedby="completion-description">
     <button class="icon-button dialog-close" data-action="dismiss-celebration" aria-label="Close completion dialog">${icon("close")}</button>
     <div class="celebration-art" aria-hidden="true"><span class="celebration-orbit"></span><span class="celebration-check">${icon("check")}</span><i></i><i></i><i></i><i></i><i></i></div>
     <p class="eyebrow">MILESTONE ${milestone.order} COMPLETE</p>
@@ -535,8 +757,8 @@ function renderDashboard() {
     "Never synced";
   return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.", `<div class="sync-header"><button class="button ${state.sync?.syncing ? "button-secondary" : "button-primary"}" data-action="sync-now" ${state.sync?.syncing ? "disabled" : ""}>${icon("reports")} ${state.sync?.syncing ? "Syncing..." : "Sync now"}</button><small>${esc(syncLabel)}</small></div>`)}
     <div class="dashboard-grid">
-      <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" style="--progress:${overall}%"><b>${overall}%</b></span></div><div class="progress-meta"><b>${count} completed</b><span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress")}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
-      <article class="card current-card"><div class="card-top"><div><p class="eyebrow">CURRENT MILESTONE · ${current.order} OF 6</p><h2>${esc(current.title)}</h2></div><span class="status-pill">${esc(scheduleStatus(current))}</span></div><p class="muted">${esc(current.objective)}</p><div class="progress-meta"><b>${doneCount(items)} / ${items.length} tasks</b><span>${pct(doneCount(items), items.length)}%</span></div>${progressBar(pct(doneCount(items), items.length), "Current milestone progress")}<div class="current-facts"><span>${icon("calendar")} ${plan.allocation} allocated days</span><span>${icon("clock")} ${daysUntil(plan.start) > 0 ? `Starts ${dateLabel(dayKey(plan.start))}` : daysLeft > 0 ? `${daysLeft} days left` : "Allocation elapsed"}</span></div><button class="text-button" data-page="tasks">Continue this milestone ${icon("arrow")}</button></article>
+      <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" data-fill="${overall}%" style="--progress:0"><b data-count-up="${overall}" class="dashboard-count">0</b></span></div><div class="progress-meta"><b data-count-up="${count}" class="dashboard-count">0</b><span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress", true)}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
+      <article class="card current-card"><div class="card-top"><div><p class="eyebrow">CURRENT MILESTONE · ${current.order} OF 6</p><h2>${esc(current.title)}</h2></div><span class="status-pill">${esc(scheduleStatus(current))}</span></div><p class="muted">${esc(current.objective)}</p><div class="progress-meta"><b>${doneCount(items)} / ${items.length} tasks</b><span>${pct(doneCount(items), items.length)}%</span></div>${progressBar(pct(doneCount(items), items.length), "Current milestone progress", true)}<div class="current-facts"><span>${icon("calendar")} ${plan.allocation} allocated days</span><span>${icon("clock")} ${daysUntil(plan.start) > 0 ? `Starts ${dateLabel(dayKey(plan.start))}` : daysLeft > 0 ? `${daysLeft} days left` : "Allocation elapsed"}</span></div><button class="text-button" data-page="tasks">Continue this milestone ${icon("arrow")}</button></article>
       <article class="card journey-card"><div class="card-top"><div><p class="eyebrow">RESEARCH JOURNEY</p><h2>Six milestones, one study</h2></div><button class="text-button" data-page="milestones">View roadmap ${icon("arrow")}</button></div><div class="journey">${ROADMAP.map((item, index) => {
         const completed = Boolean(state.completions[item.id]?.completedAt && allDone(item));
         const currentStep = item.id === state.activeMilestone;
@@ -779,20 +1001,10 @@ async function runGeminiConnectionTest(button) {
   renderGeminiStatus();
   try {
     await testGeminiConnection(model);
-    geminiTestResult = { success: true, message: `Gemini accepted a live test request using ${model}.` };
-    toast("Gemini connection test succeeded.");
+    geminiTestResult = { success: true, message: `Gemini connected: ${model}` };
+    toast(`Gemini connected: ${model}`, "success");
   } catch (error) {
-    const code = error.message.match(/\((GEMINI_[A-Z_]+)\)/)?.[1];
-    const messages = {
-      GEMINI_MISSING_API_KEY: "Gemini API key is not configured on the server.",
-      GEMINI_INVALID_API_KEY: "Google rejected the Gemini API key.",
-      GEMINI_UNSUPPORTED_MODEL: "Enter a valid Gemini model ID.",
-      GEMINI_MODEL_UNAVAILABLE: "This model is unavailable for this API key or region.",
-      GEMINI_QUOTA: "Gemini quota or rate limit was exceeded.",
-      GEMINI_NETWORK_ERROR: "The server could not reach Gemini.",
-      GEMINI_TIMEOUT: "The Gemini connection test timed out."
-    };
-    geminiTestResult = { success: false, message: messages[code] || error.message };
+    geminiTestResult = { success: false, message: error.message };
   }
   renderGeminiStatus();
   const testButton = document.querySelector('[data-action="test-gemini"]');
@@ -821,6 +1033,12 @@ function render({ animatePage = false } = {}) {
   const previousNavIndex = [...root.querySelectorAll(".nav-list .nav-item")].findIndex(item => item.classList.contains("active"));
   const previousBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
   root.innerHTML = shell();
+  if (animatePage) {
+    root.querySelectorAll(".page-content .card, .page-heading").forEach((node, index) => {
+      node.classList.add("page-enter");
+      node.style.setProperty("--enter-delay", `${Math.min(index * 55, 330)}ms`);
+    });
+  }
   const navList = root.querySelector(".nav-list");
   const nextNavIndex = [...(navList?.querySelectorAll(".nav-item") || [])].findIndex(item => item.classList.contains("active"));
   const nextBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
@@ -869,6 +1087,7 @@ function render({ animatePage = false } = {}) {
   if (page === "settings") {
     updateStorageUsage();
   }
+  if (animatePage && page === "dashboard") playDashboardEntrance();
   const dialog = root.querySelector("#completion-dialog");
   if (dialog && !dialog.open) {
     dialog.showModal();
@@ -904,8 +1123,12 @@ async function updateStorageUsage() {
 
 function setPage(next) {
   const navigate = () => {
+    const previousPage = page;
+    if (previousPage === "dashboard" && next !== "dashboard") dashboardEntrancePlayed = false;
     page = next;
-    render({ animatePage: true });
+    pageEntranceEnabled = previousPage !== next;
+    render({ animatePage: pageEntranceEnabled });
+    pageEntranceEnabled = false;
     if (next === "settings") loadGeminiStatus();
     window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
@@ -1145,6 +1368,7 @@ document.addEventListener("click", async event => {
       }
       button.disabled = true;
       button.innerHTML = "Analyzing...";
+      form.querySelectorAll(".field").forEach(field => field.classList.add("ai-shimmer"));
       const status = form.querySelector("#ai-analysis-status");
       if (status) status.textContent = "Fetching and analyzing the resource. This may take a moment.";
       try {
@@ -1175,11 +1399,18 @@ document.addEventListener("click", async event => {
           status.textContent = `AI analysis complete (${result.verification.confidence} confidence). Review and edit all fields before saving.`;
           status.dataset.verification = result.verification.confidence;
         }
-        toast("Resource metadata analyzed. Review the fields before saving.", "info");
+        const isPdf = /\.pdf(?:$|[?#])/i.test(url);
+        const title = metadata.title || "Untitled PDF";
+        const confidence = result.verification.confidence;
+        toast(
+          isPdf ? `PDF analysed: ${title} (${confidence} confidence)` : "Resource metadata analyzed. Review the fields before saving.",
+          isPdf ? "success" : "info"
+        );
       } catch (error) {
         if (status) status.textContent = error.message;
         toast(error.message, "error");
       } finally {
+        form.querySelectorAll(".field").forEach(field => field.classList.remove("ai-shimmer"));
         button.disabled = false;
         button.innerHTML = `${icon("reports")} Analyze with AI`;
       }
@@ -1411,6 +1642,9 @@ document.addEventListener("change", async event => {
       }
     }
     persist(); render();
+    const checkedItem = document.querySelector(`.task-item input[data-id="${CSS.escape(id)}"]`)?.closest(".task-item");
+    checkedItem?.classList.add("task-check-animated");
+    setTimeout(() => checkedItem?.classList.remove("task-check-animated"), 320);
   }
   if (target.matches("#resource-filter")) {
     resourceType = target.value; render();
