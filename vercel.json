@@ -4,7 +4,7 @@
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "functions": {
-    "api/gemini.js": { "maxDuration": 30 },
+    "api/gemini.js": { "maxDuration": 60 },
     "api/gemini/connection.js": { "maxDuration": 10 },
     "api/gemini/status.js": { "maxDuration": 10 }
   }

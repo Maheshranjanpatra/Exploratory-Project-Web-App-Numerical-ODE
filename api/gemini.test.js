@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import { Agent, fetch as undiciFetch } from "undici";
 import handler, { RESOURCE_RESPONSE_JSON_SCHEMA } from "./gemini.js";
 
 function invoke({ method = "POST", body = {} } = {}) {
@@ -47,4 +49,35 @@ test("resource response schema uses JSON Schema null unions", () => {
   assert.equal(title.anyOf[1].type, "null");
   assert.equal(year.anyOf[1].type, "null");
   assert.equal("type" in title, false);
+});
+
+test("real undici Agent lookup supports options.all with a local server", async () => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.end("local-undici-ok");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = "127.0.0.1";
+    const family = 4;
+    const dispatcher = new Agent({
+      connect: {
+        lookup(hostname, options, callback) {
+          if (options.all) return callback(null, [{ address, family }]);
+          callback(null, address, family);
+        }
+      }
+    });
+    const response = await undiciFetch(`http://127.0.0.1:${server.address().port}/`, {
+      dispatcher
+    });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "local-undici-ok");
+    await dispatcher.close();
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

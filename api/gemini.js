@@ -97,7 +97,9 @@ async function fetchSafely(rawUrl, sharedDeadline) {
       dispatcher = new Agent({
         connect: {
           lookup(hostname, options, callback) {
-            callback(null, address, address.includes(":") ? 6 : 4);
+            const family = address.includes(":") ? 6 : 4;
+            if (options.all) return callback(null, [{ address, family }]);
+            callback(null, address, family);
           }
         }
       });
@@ -112,7 +114,13 @@ async function fetchSafely(rawUrl, sharedDeadline) {
       });
     } catch (error) {
       if (dispatcher) await dispatcher.close();
-      if (error.name === "AbortError") {
+      console.error("Resource fetch failed", {
+        causeCode: error.cause?.code,
+        causeMessage: error.cause?.message,
+        errorName: error.name,
+        errorMessage: error.message
+      });
+      if (error.name === "AbortError" || error.name === "TimeoutError") {
         throw Object.assign(new Error("The resource timed out before it could be fetched."), { status: 504, code: "FETCH_TIMEOUT" });
       }
       throw Object.assign(new Error("The resource could not be fetched."), { status: 422, code: "FETCH_FAILED" });
@@ -318,7 +326,7 @@ export default async function handler(request, response) {
     }, 400);
   }
 
-  const sharedDeadline = AbortSignal.timeout(30000);
+  const sharedDeadline = AbortSignal.timeout(55000);
   let fetched;
   try {
     fetched = await fetchSafely(input.url, sharedDeadline);
