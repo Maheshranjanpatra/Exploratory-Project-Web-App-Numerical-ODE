@@ -5,7 +5,7 @@ import {
   ensureDedicatedFolder, findSyncFile, downloadSyncFile, uploadSyncFile
 } from "./services/google-drive.js";
 import {
-  normalizeSyncState, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
+  normalizeSyncState, recoverInterruptedSync, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
 } from "./services/sync.js";
 import { analyzeResourceUrl, testGeminiConnection } from "./services/gemini.js";
 import "./styles.css";
@@ -80,6 +80,7 @@ const defaults = {
     lastSuccessfulSync: null,
     lastError: null,
     status: "never",
+    stage: "",
     attemptedAt: null,
     failedAt: null,
     syncing: false,
@@ -160,6 +161,7 @@ async function loadState() {
     };
   }
   normalizeSyncState(state);
+  if (recoverInterruptedSync(state)) persist({ touch: false });
   if (!["#3157D5","#6557C8","#239E9A","#D94B55"].includes(state.settings.accent.toUpperCase())) {
     state.settings.accent = defaults.settings.accent;
   } else {
@@ -195,10 +197,18 @@ async function syncNow() {
   syncRunning = true;
   state.sync.syncing = true;
   state.sync.status = "syncing";
+  state.sync.stage = "Waiting for Google authorization";
   state.sync.attemptedAt = new Date().toISOString();
   state.sync.lastError = null;
   persist({ touch: false });
   render();
+  const overallController = new AbortController();
+  const overallTimer = setTimeout(() => overallController.abort(), 180_000);
+  const setStage = (status, stage) => {
+    state.sync.status = status;
+    state.sync.stage = stage;
+    render();
+  };
   try {
     if (!navigator.onLine) {
       state.sync.status = "queued";
@@ -207,27 +217,33 @@ async function syncNow() {
       persist({ touch: false });
       return { queued: true };
     }
-    const tokenRequest = getGoogleDriveAccessToken();
+    setStage("authorizing", "Waiting for Google authorization");
+    const tokenRequest = getGoogleDriveAccessToken({ signal: overallController.signal });
     const token = await tokenRequest;
-    const account = await getGoogleDriveAccount(token);
+    setStage("syncing", "Retrieving Google account");
+    const account = await getGoogleDriveAccount(token, { signal: overallController.signal });
     if (account?.email) state.sync.accountEmail = account.email;
     if (account?.name) state.sync.accountName = account.name;
+    setStage("syncing", "Checking Research Tracker folder");
     const folder = state.sync.folderId
       ? { id: state.sync.folderId, name: state.sync.folderName || "Research Tracker", webViewLink: state.sync.folderUrl }
-      : await ensureDedicatedFolder(token);
+      : await ensureDedicatedFolder(token, { signal: overallController.signal });
     state.sync.folderId = folder.id;
     state.sync.folderName = folder.name || "Research Tracker";
     state.sync.folderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
     state.sync.connected = true;
 
-    let remoteFile = await findSyncFile(token, folder.id);
+    setStage("syncing", "Looking for existing backup");
+    let remoteFile = await findSyncFile(token, folder.id, { signal: overallController.signal });
     let remoteEnvelope = null;
     if (remoteFile) {
       state.sync.fileId = remoteFile.id;
-      remoteEnvelope = await downloadSyncFile(token, remoteFile);
+      setStage("syncing", "Downloading existing backup");
+      remoteEnvelope = await downloadSyncFile(token, remoteFile, { signal: overallController.signal });
     }
 
     if (remoteEnvelope?.format === "my-project-sync" && remoteEnvelope.state) {
+      setStage("syncing", "Merging data");
       state = mergeSyncStates(state, remoteEnvelope);
       normalizeSyncState(state);
       state.sync.connected = true;
@@ -240,13 +256,15 @@ async function syncNow() {
       throw new Error("The remote Google Drive backup is not a valid My Project synchronization file.");
     }
 
-    const latestFile = await findSyncFile(token, folder.id);
+    setStage("syncing", "Looking for existing backup");
+    const latestFile = await findSyncFile(token, folder.id, { signal: overallController.signal });
     const changed = remoteFile
       ? !latestFile || latestFile.id !== remoteFile.id || latestFile.modifiedTime !== remoteFile.modifiedTime
       : Boolean(latestFile);
     if (changed) {
       if (remoteFile && !latestFile) throw new Error("The remote Google Drive backup changed during synchronization. Please try again.");
-      const latestEnvelope = await downloadSyncFile(token, latestFile);
+      setStage("syncing", "Downloading existing backup");
+      const latestEnvelope = await downloadSyncFile(token, latestFile, { signal: overallController.signal });
       if (latestEnvelope?.format === "my-project-sync" && latestEnvelope.state) {
         state = mergeSyncStates(state, latestEnvelope);
         normalizeSyncState(state);
@@ -260,11 +278,13 @@ async function syncNow() {
       }
       remoteFile = latestFile;
     }
+    setStage("syncing", "Uploading backup");
     const envelope = buildSyncEnvelope(state, state.sync.deviceId);
-    const uploaded = await uploadSyncFile(token, folder.id, envelope, remoteFile);
+    const uploaded = await uploadSyncFile(token, folder.id, envelope, remoteFile, { signal: overallController.signal });
     state.sync.fileId = uploaded.id;
     state.sync.lastSuccessfulSync = new Date().toISOString();
     state.sync.status = "synced";
+    state.sync.stage = "Synchronization complete";
     state.sync.failedAt = null;
     state.sync.lastError = null;
     state.sync.queued = false;
@@ -273,15 +293,20 @@ async function syncNow() {
     toast("Google Drive synchronization complete.", "celebration");
     return { success: true };
   } catch (error) {
+    if (overallController.signal.aborted) {
+      error.message = `Synchronization deadline exceeded during: ${state.sync.stage || "synchronization"}`;
+    }
     state.sync.status = "failed";
     state.sync.failedAt = new Date().toISOString();
     state.sync.lastError = error.message;
+    state.sync.stage = `Failed during: ${state.sync.stage || "synchronization"}`;
     state.sync.queued = false;
     state.sync.syncing = false;
     persist({ touch: false });
     toast(`Google Drive sync failed: ${error.message}`, "error");
     return { success: false, error: error.message };
   } finally {
+    clearTimeout(overallTimer);
     syncRunning = false;
     state.sync.syncing = false;
     if (state.sync.status === "syncing") state.sync.status = "failed";
@@ -502,9 +527,10 @@ function renderDashboard() {
   const overall = pct(count, TASKS.length);
   const plan = schedulePlan().find(item => item.milestone.id === current.id);
   const daysLeft = daysUntil(plan.due) + 1;
-  const syncLabel = state.sync?.status === "syncing" ? "Syncing..." :
+  const syncLabel = state.sync?.status === "authorizing" ? "Authorizing Google..." :
+    state.sync?.status === "syncing" ? `Syncing · ${state.sync.stage || ""}` :
     state.sync?.status === "queued" ? "Queued (offline)" :
-    state.sync?.status === "failed" ? "Failed" :
+    state.sync?.status === "failed" ? `Failed · ${state.sync.stage || "synchronization"} · ${state.sync.lastError || ""}` :
     state.sync?.status === "synced" ? `Synced ${timestampLabel(state.sync.lastSuccessfulSync)}` :
     "Never synced";
   return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.", `<div class="sync-header"><button class="button ${state.sync?.syncing ? "button-secondary" : "button-primary"}" data-action="sync-now" ${state.sync?.syncing ? "disabled" : ""}>${icon("reports")} ${state.sync?.syncing ? "Syncing..." : "Sync now"}</button><small>${esc(syncLabel)}</small></div>`)}
@@ -690,7 +716,8 @@ function renderSettings() {
   const sync = normalizeSyncState(state).sync;
   const driveConfigured = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
   const driveStatus = !driveConfigured ? "Client ID not configured" : sync.connected ? "Ready to sync" : "Not connected";
-  const syncStatus = sync.status === "syncing" ? "Synchronizing..." :
+  const syncStatus = sync.status === "authorizing" ? `Authorizing Google · ${sync.stage || "Waiting for authorization"}` :
+    sync.status === "syncing" ? `Synchronizing · ${sync.stage || ""}` :
     sync.status === "queued" ? "Queued (offline)" :
     sync.status === "failed" ? `Failed · ${timestampLabel(sync.failedAt || sync.attemptedAt)}` :
     sync.status === "synced" ? `Synced successfully · ${timestampLabel(sync.lastSuccessfulSync)}` :

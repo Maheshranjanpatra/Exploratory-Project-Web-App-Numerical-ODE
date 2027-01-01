@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeSyncState,
+  recoverInterruptedSync,
   touchSyncState,
   markDeleted,
   buildSyncEnvelope,
@@ -106,4 +107,62 @@ test("builds a versioned synchronization envelope", () => {
   assert.equal(envelope.version, 1);
   assert.equal(envelope.deviceId, "device-1");
   assert.equal(envelope.revision, 4);
+});
+
+test("recovers stale syncing state without losing local data or last success", () => {
+  const state = {
+    revision: 7,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    sync: {
+      status: "syncing",
+      syncing: true,
+      queued: true,
+      lastSuccessfulSync: "2027-01-01T01:00:00.000Z",
+      lastError: null,
+      attemptedAt: "2027-01-01T02:00:00.000Z"
+    },
+    tasks: { task1: true },
+    diary: [{ id: "entry-1", studied: "kept" }],
+    resources: [{ id: "resource-1", title: "kept" }],
+    timeEntries: [],
+    settings: { name: "Researcher" }
+  };
+  const recovered = recoverInterruptedSync(state, "2027-01-01T03:00:00.000Z");
+  assert.equal(recovered, true);
+  assert.equal(state.sync.status, "failed");
+  assert.equal(state.sync.syncing, false);
+  assert.equal(state.sync.queued, false);
+  assert.equal(state.sync.failedAt, "2027-01-01T03:00:00.000Z");
+  assert.equal(state.sync.lastSuccessfulSync, "2027-01-01T01:00:00.000Z");
+  assert.equal(state.tasks.task1, true);
+  assert.equal(state.diary[0].studied, "kept");
+  assert.equal(state.resources[0].title, "kept");
+  assert.equal(state.settings.name, "Researcher");
+});
+
+test("builds a full-state envelope preserving every application collection", () => {
+  const state = normalizeSyncState({
+    revision: 9,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    sync: { connected: true },
+    tasks: { task1: true },
+    activeMilestone: "m1",
+    completions: { m1: { completedAt: "2027-01-01" } },
+    completionHistory: [{ milestoneId: "m1" }],
+    taskEvents: [{ taskId: "task1", completed: true }],
+    diary: [{ id: "diary", studied: "all data" }],
+    timeEntries: [{ id: "time", minutes: 30 }],
+    timer: { running: false, startedAt: null, accumulatedMs: 0 },
+    resources: [{ id: "resource", title: "all data" }],
+    settings: { name: "Researcher", geminiModel: "gemini-helium" }
+  });
+  const envelope = buildSyncEnvelope(state, "device-1");
+  assert.deepEqual(envelope.state.tasks, state.tasks);
+  assert.deepEqual(envelope.state.diary, state.diary);
+  assert.deepEqual(envelope.state.resources, state.resources);
+  assert.deepEqual(envelope.state.timeEntries, state.timeEntries);
+  assert.deepEqual(envelope.state.settings, state.settings);
+  assert.deepEqual(envelope.state.completions, state.completions);
+  assert.deepEqual(envelope.state.completionHistory, state.completionHistory);
+  assert.deepEqual(envelope.state.taskEvents, state.taskEvents);
 });

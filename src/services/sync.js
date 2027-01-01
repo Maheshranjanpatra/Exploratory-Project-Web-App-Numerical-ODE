@@ -22,9 +22,10 @@ export function normalizeSyncState(state) {
     ...state.sync
   };
   if (!state.updatedAt) state.updatedAt = nowIso();
-  if (!["never", "syncing", "synced", "failed", "queued"].includes(state.sync.status)) {
+  if (!["never", "authorizing", "syncing", "synced", "failed", "queued"].includes(state.sync.status)) {
     state.sync.status = state.sync.lastSuccessfulSync ? "synced" : "never";
   }
+
   if (!Number.isInteger(state.revision)) state.revision = 0;
   for (const collectionName of ["diary", "resources", "timeEntries"]) {
     if (!Array.isArray(state[collectionName])) continue;
@@ -35,6 +36,22 @@ export function normalizeSyncState(state) {
     }
   }
   return state;
+}
+
+export function recoverInterruptedSync(state, recoveredAt = nowIso()) {
+  normalizeSyncState(state);
+  const interrupted = state.sync.status === "syncing" ||
+    state.sync.status === "authorizing" ||
+    state.sync.syncing === true;
+  if (!interrupted) return false;
+  state.sync.syncing = false;
+  state.sync.status = "failed";
+  state.sync.failedAt = recoveredAt;
+  state.sync.attemptedAt = state.sync.attemptedAt || recoveredAt;
+  state.sync.lastError = "Previous synchronization was interrupted before completion.";
+  state.sync.queued = false;
+  state.sync.stage = "Recovery";
+  return true;
 }
 
 export function touchSyncState(state) {
