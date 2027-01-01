@@ -212,6 +212,46 @@ test("new device remote settings, tasks, active milestone and timer win", () => 
   assert.deepEqual(merged.diary.map(entry => entry.id).sort(), ["local-diary", "remote-diary"]);
 });
 
+test("fileId already set does not make a new device appear synced", () => {
+  const local = {
+    revision: 1,
+    updatedAt: "2027-01-05T00:00:00.000Z",
+    sync: { lastSuccessfulSync: null, fileId: "local-file", connected: true, deleted: {}, deviceId: "local" },
+    settingsChangedAt: {},
+    settings: { name: "", registration: "", theme: "light" },
+    tasks: { task1: false },
+    taskEvents: [],
+    completionHistory: [],
+    completions: {},
+    diary: [],
+    resources: [],
+    timeEntries: [],
+    activeMilestone: "m1",
+    timer: { running: false, startedAt: null, accumulatedMs: 0 }
+  };
+  const remote = {
+    format: "my-project-sync",
+    revision: 2,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    state: {
+      ...structuredClone(local),
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      sync: { lastSuccessfulSync: "2027-01-01T00:00:00.000Z", fileId: "remote-file", connected: true, deleted: {}, deviceId: "remote" },
+      settings: { name: "Remote Name", registration: "Remote Registration", theme: "dark" },
+      tasks: { task1: true },
+      activeMilestone: "m2",
+      timer: { running: true, startedAt: 123, accumulatedMs: 45 }
+    }
+  };
+  const merged = mergeSyncStates(local, remote);
+  assert.equal(merged.settings.name, "Remote Name");
+  assert.equal(merged.settings.registration, "Remote Registration");
+  assert.equal(merged.settings.theme, "dark");
+  assert.equal(merged.tasks.task1, true);
+  assert.equal(merged.activeMilestone, "m2");
+  assert.equal(merged.timer.running, true);
+});
+
 test("cleared device remote settings win without replacing local research data", () => {
   const local = {
     revision: 0,

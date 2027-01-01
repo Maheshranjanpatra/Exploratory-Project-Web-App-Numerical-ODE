@@ -131,6 +131,16 @@ let pageEntranceEnabled = false;
 let dashboardEntrancePlayed = false;
 let accentTransitionTimer;
 let completionCelebration = null;
+let celebrationCanvas = null;
+let celebrationContext = null;
+let celebrationFrame = 0;
+let celebrationEndTimer = 0;
+let celebrationSkipTimer = 0;
+let celebrationParticles = [];
+let celebrationOverlay = null;
+let celebrationCard = null;
+let celebrationMode = "task";
+let celebrationTaskName = "";
 let syncRunning = false;
 let geminiTestResult = null;
 let geminiCatalogue = [
@@ -465,6 +475,151 @@ function saveMilestoneCompletion(milestone) {
   }
   completionCelebration = milestone.id;
   persist();
+}
+
+function ensureCelebrationElements() {
+  if (!celebrationCanvas) {
+    celebrationCanvas = document.createElement("canvas");
+    celebrationCanvas.id = "celebration-canvas";
+    celebrationCanvas.setAttribute("aria-hidden", "true");
+    celebrationCanvas.setAttribute("popover", "manual");
+    document.body.append(celebrationCanvas);
+    celebrationContext = celebrationCanvas.getContext("2d");
+    celebrationOverlay = document.createElement("div");
+    celebrationOverlay.className = "celebration-overlay";
+    celebrationOverlay.setAttribute("popover", "manual");
+    celebrationOverlay.innerHTML = `<div class="celebration-card" role="status" aria-live="polite"><span class="celebration-tick"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><circle cx="32" cy="32" r="27"/><path d="m20 32 8 8 17-18"/></svg></span><p>Congratulations</p><b></b></div>`;
+    document.body.append(celebrationOverlay);
+    celebrationCard = celebrationOverlay.querySelector(".celebration-card");
+  }
+}
+
+function resizeCelebrationCanvas() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  celebrationCanvas.width = Math.round(window.innerWidth * dpr);
+  celebrationCanvas.height = Math.round(window.innerHeight * dpr);
+  celebrationCanvas.style.width = `${window.innerWidth}px`;
+  celebrationCanvas.style.height = `${window.innerHeight}px`;
+  celebrationContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function celebrationColor() {
+  return getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#3157D5";
+}
+
+function addBurst(x, y, count, mode) {
+  const colors = [celebrationColor(), "#FFFFFF", "#FFD166", "#06D6A0", "#EF476F", "#4CC9F0", "#8B5CF6"];
+  const total = matchMedia("(max-width: 760px)").matches ? Math.round(count * .55) : count;
+  for (let i = 0; i < total; i += 1) {
+    const angle = Math.PI * 2 * i / total + Math.random() * .25;
+    const speed = (mode === "milestone" ? 7 : mode === "subtask" ? 5.5 : 4.2) * (0.55 + Math.random() * .7);
+    celebrationParticles.push({
+      kind: "burst", x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      gravity: .08, life: 1, decay: .012 + Math.random() * .012,
+      size: 2 + Math.random() * 4, color: colors[Math.floor(Math.random() * colors.length)],
+      rotation: Math.random() * Math.PI, spin: (Math.random() - .5) * .18,
+      sparkle: Math.random() > .45
+    });
+  }
+}
+
+function addConfetti(count) {
+  const colors = [celebrationColor(), "#FFFFFF", "#FFD166", "#06D6A0", "#EF476F", "#4CC9F0", "#8B5CF6"];
+  const total = matchMedia("(max-width: 760px)").matches ? Math.round(count * .55) : count;
+  for (let i = 0; i < total; i += 1) {
+    celebrationParticles.push({
+      kind: "confetti", x: Math.random() * window.innerWidth, y: -20 - Math.random() * window.innerHeight * .25,
+      vx: (Math.random() - .5) * 1.6, vy: 2 + Math.random() * 2.8,
+      gravity: .025, life: 1, decay: .004,
+      size: 4 + Math.random() * 6, color: colors[Math.floor(Math.random() * colors.length)],
+      rotation: Math.random() * Math.PI, spin: (Math.random() - .5) * .12
+    });
+  }
+}
+
+function drawCelebration() {
+  celebrationContext.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  for (const particle of celebrationParticles) {
+    particle.x += particle.vx;
+    particle.y += particle.vy;
+    particle.vy += particle.gravity;
+    particle.rotation += particle.spin;
+    particle.life -= particle.decay;
+    celebrationContext.save();
+    celebrationContext.globalAlpha = Math.max(0, particle.life);
+    celebrationContext.translate(particle.x, particle.y);
+    celebrationContext.rotate(particle.rotation);
+    celebrationContext.fillStyle = particle.color;
+    if (particle.kind === "confetti") celebrationContext.fillRect(-particle.size / 2, -particle.size / 3, particle.size, particle.size * .55);
+    else if (particle.sparkle) {
+      celebrationContext.beginPath();
+      for (let point = 0; point < 8; point += 1) {
+        const radius = point % 2 ? particle.size * .35 : particle.size * 1.35;
+        const angle = point * Math.PI / 4;
+        const x = Math.cos(angle) * radius;
+        const y = Math.sin(angle) * radius;
+        if (point === 0) celebrationContext.moveTo(x, y);
+        else celebrationContext.lineTo(x, y);
+      }
+      celebrationContext.closePath();
+      celebrationContext.fill();
+    }
+    else {
+      celebrationContext.beginPath();
+      celebrationContext.arc(0, 0, particle.size, 0, Math.PI * 2);
+      celebrationContext.fill();
+    }
+    celebrationContext.restore();
+  }
+  celebrationParticles = celebrationParticles.filter(particle => particle.life > 0 && particle.y < window.innerHeight + 40);
+  if (celebrationParticles.length) celebrationFrame = requestAnimationFrame(drawCelebration);
+  else celebrationFrame = 0;
+}
+
+function skipCelebration() {
+  clearTimeout(celebrationEndTimer);
+  clearTimeout(celebrationSkipTimer);
+  cancelAnimationFrame(celebrationFrame);
+  celebrationFrame = 0;
+  celebrationParticles = [];
+  celebrationContext?.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  celebrationOverlay?.classList.remove("show");
+  celebrationCanvas?.classList.remove("show");
+  if (celebrationOverlay?.matches(":popover-open")) celebrationOverlay.hidePopover();
+  if (celebrationCanvas?.matches(":popover-open")) celebrationCanvas.hidePopover();
+}
+
+function startCelebration(name, mode = "task") {
+  ensureCelebrationElements();
+  clearTimeout(celebrationEndTimer);
+  clearTimeout(celebrationSkipTimer);
+  cancelAnimationFrame(celebrationFrame);
+  celebrationParticles = [];
+  celebrationMode = mode;
+  celebrationTaskName = name;
+  resizeCelebrationCanvas();
+  celebrationCard.querySelector("b").textContent = name;
+  celebrationOverlay.classList.remove("show");
+  celebrationCanvas.classList.remove("show");
+  void celebrationOverlay.offsetWidth;
+  if (celebrationCanvas.matches(":popover-open")) celebrationCanvas.hidePopover();
+  if (celebrationOverlay.matches(":popover-open")) celebrationOverlay.hidePopover();
+  celebrationOverlay.classList.add("show");
+  celebrationCanvas.classList.add("show");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!reduced) celebrationCanvas.showPopover();
+  celebrationOverlay.showPopover();
+  if (!reduced) {
+    const burstCount = mode === "milestone" ? 95 : mode === "subtask" ? 72 : 48;
+    const points = mode === "milestone" ? [[.18,.28],[.82,.28],[.5,.18],[.3,.72],[.72,.72]] :
+      mode === "subtask" ? [[.25,.28],[.75,.28],[.5,.22],[.35,.72],[.68,.72]] :
+      [[.22,.35],[.78,.35],[.5,.22]];
+    points.forEach(([x, y]) => addBurst(x * window.innerWidth, y * window.innerHeight, burstCount / points.length, mode));
+    celebrationSkipTimer = setTimeout(() =>
+      addConfetti(mode === "milestone" ? 130 : mode === "subtask" ? 95 : 65), 650);
+    celebrationFrame = requestAnimationFrame(drawCelebration);
+  }
+  celebrationEndTimer = setTimeout(skipCelebration, 2500);
 }
 
 function weekNumber() {
@@ -1514,6 +1669,7 @@ document.addEventListener("click", async event => {
           confirm(`Record “${milestone.title}” as complete? The completion date and schedule allocation will be saved.`)) {
         saveMilestoneCompletion(milestone);
         render();
+        startCelebration(milestone.title, "milestone");
       }
       break;
     }
@@ -1627,7 +1783,12 @@ document.addEventListener("pointerdown", event => {
 
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && drawerOpen) setDrawer(false);
+  if (event.key === "Escape" && celebrationOverlay?.classList.contains("show")) skipCelebration();
 });
+
+document.addEventListener("pointerdown", () => {
+  if (celebrationOverlay?.classList.contains("show")) skipCelebration();
+}, { passive: true });
 
 async function replaceState(nextState) {
   const db = await openDatabase();
@@ -1683,6 +1844,12 @@ document.addEventListener("change", async event => {
       }
     }
     persist(); render();
+    if (target.checked) {
+      const task = TASKS.find(item => item.id === id);
+      const subtaskComplete = subtask.tasks.every(taskId => state.tasks[taskId.id]);
+      const milestoneComplete = allDone(milestone);
+      startCelebration(task?.label || "Task complete", milestoneComplete ? "milestone" : subtaskComplete ? "subtask" : "task");
+    }
     const checkedItem = document.querySelector(`.task-item input[data-id="${CSS.escape(id)}"]`)?.closest(".task-item");
     checkedItem?.classList.add("task-check-animated");
     setTimeout(() => checkedItem?.classList.remove("task-check-animated"), 320);

@@ -212,7 +212,7 @@ export function mergeSyncStates(localState, remoteEnvelope) {
   const localTime = Date.parse(localState.updatedAt) || 0;
   const remoteTime = Date.parse(remoteState.updatedAt) || 0;
   const remoteIsNewer = remoteTime > localTime;
-  const neverSynced = !localState.sync.lastSuccessfulSync && !localState.sync.fileId;
+  const neverSynced = !localState.sync.lastSuccessfulSync;
   const merged = structuredClone(localState);
 
   merged.diary = mergeById(localState.diary, remoteState.diary, deleted, localState.updatedAt, "diary");
