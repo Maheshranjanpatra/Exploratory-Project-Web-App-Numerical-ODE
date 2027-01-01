@@ -5,7 +5,8 @@ import {
   ensureDedicatedFolder, findSyncFile, downloadSyncFile, uploadSyncFile
 } from "./services/google-drive.js";
 import {
-  normalizeSyncState, recoverInterruptedSync, touchSyncState, markDeleted, buildSyncEnvelope, mergeSyncStates
+  normalizeSyncState, recoverInterruptedSync, touchSyncState, markDeleted, markSettingsChanged,
+  buildSyncEnvelope, buildDriveSummary, mergeSyncStates
 } from "./services/sync.js";
 import { analyzeResourceUrl, testGeminiConnection } from "./services/gemini.js";
 import "./styles.css";
@@ -89,6 +90,7 @@ const defaults = {
     deleted: {},
     deviceId: null
   },
+  settingsChangedAt: {},
   tasks: Object.fromEntries(TASKS.map(task => [task.id, false])),
   activeMilestone: "m1",
   completions: {},
@@ -313,7 +315,8 @@ async function syncNow() {
       remoteFile = latestFile;
     }
     setStage("syncing", "Uploading backup");
-    const envelope = buildSyncEnvelope(state, state.sync.deviceId);
+    const summary = buildDriveSummary(state, ROADMAP, TASKS);
+    const envelope = buildSyncEnvelope(state, state.sync.deviceId, summary);
     const uploaded = await uploadSyncFile(token, folder.id, envelope, remoteFile, { signal: overallController.signal });
     state.sync.fileId = uploaded.id;
     state.sync.lastSuccessfulSync = new Date().toISOString();
@@ -736,7 +739,7 @@ function shell() {
 
 function renderBottomNav() {
   const activeIndex = bottomNavItems.findIndex(([id]) => id === page);
-  return `<nav class="bottom-nav ${activeIndex < 0 ? "no-active" : ""}" aria-label="Primary mobile navigation" style="--active-index:${activeIndex};--liquid-x:${Math.max(0, activeIndex) * 100}%">${bottomNavItems.map(([id, label]) => `<button class="bottom-nav-item ${page === id ? "active" : ""}" data-page="${id}" aria-label="${label}" ${page === id ? 'aria-current="page"' : ""}>${icon(id)}<span class="bottom-nav-label">${label}</span></button>`).join("")}<span class="bottom-nav-liquid" aria-hidden="true"></span></nav>`;
+  return `<nav class="bottom-nav ${activeIndex < 0 ? "no-active" : ""}" aria-label="Primary mobile navigation" style="--active-index:${activeIndex};--liquid-x:${Math.max(0, activeIndex) * 100}%">${bottomNavItems.map(([id, label]) => `<button class="bottom-nav-item ${page === id ? "active" : ""}" data-page="${id}" aria-label="${label}" ${page === id ? 'aria-current="page"' : ""}>${icon(id)}<span class="bottom-nav-label">${label}</span></button>`).join("")}<span class="bottom-nav-liquid" aria-hidden="true"><span class="bottom-nav-liquid-fill"><svg class="bottom-nav-wave" viewBox="0 0 120 18" preserveAspectRatio="none"><path d="M0 8C18 1 34 15 52 8s34-7 68 0v10H0Z"/></svg></span></span></nav>`;
 }
 
 function pageHeader(title, subtitle, action = "") {
@@ -1060,6 +1063,7 @@ function render({ animatePage = false } = {}) {
   const focusName = focused?.name;
   const previousNavIndex = [...root.querySelectorAll(".nav-list .nav-item")].findIndex(item => item.classList.contains("active"));
   const previousBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
+  const hadBottomNav = Boolean(root.querySelector(".bottom-nav"));
   root.innerHTML = shell();
   if (animatePage) {
     root.querySelectorAll(".page-content .card, .page-heading").forEach((node, index) => {
@@ -1072,13 +1076,18 @@ function render({ animatePage = false } = {}) {
   const nextBottomIndex = [...root.querySelectorAll(".bottom-nav-item")].findIndex(item => item.classList.contains("active"));
   const bottomNav = root.querySelector(".bottom-nav");
   const bottomLiquid = root.querySelector(".bottom-nav-liquid");
-  if (bottomNav && bottomLiquid && previousBottomIndex >= 0 && nextBottomIndex >= 0 && previousBottomIndex !== nextBottomIndex &&
+  if (hadBottomNav && bottomNav && bottomLiquid && previousBottomIndex !== nextBottomIndex &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     bottomLiquid.style.transition = "none";
-    bottomNav.style.setProperty("--liquid-x", `${previousBottomIndex * 100}%`);
+    bottomNav.style.setProperty("--liquid-x", `${Math.max(0, previousBottomIndex) * 100}%`);
     bottomNav.offsetWidth;
     bottomLiquid.style.transition = "";
-    bottomNav.style.setProperty("--liquid-x", `${nextBottomIndex * 100}%`);
+    bottomNav.style.setProperty("--liquid-x", `${Math.max(0, nextBottomIndex) * 100}%`);
+    bottomLiquid.classList.add("reset-fill");
+    bottomLiquid.classList.remove("fill-liquid");
+    bottomLiquid.offsetWidth;
+    bottomLiquid.classList.remove("reset-fill");
+    bottomLiquid.classList.add("fill-liquid");
   }
   if (animatePage && previousNavIndex >= 0 && nextNavIndex >= 0 && previousNavIndex !== nextNavIndex &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1448,9 +1457,11 @@ document.addEventListener("click", async event => {
     case "close-drawer": setDrawer(false); break;
     case "toggle-sidebar":
       state.settings.sidebarCollapsed = !state.settings.sidebarCollapsed;
+      markSettingsChanged(state, "sidebarCollapsed");
       persist(); render(); break;
     case "theme":
       state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
+      markSettingsChanged(state, "theme");
       persist(); render(); break;
     case "expand-milestone":
       expandedMilestone = expandedMilestone === id ? null : id;
@@ -1598,6 +1609,7 @@ document.addEventListener("click", async event => {
     case "save-reminder":
       state.settings.reminderEnabled = document.querySelector("#reminder-enabled")?.checked || false;
       state.settings.reminderTime = document.querySelector("#reminder-time")?.value || "18:00";
+      markSettingsChanged(state, "reminderEnabled"); markSettingsChanged(state, "reminderTime");
       persist(); toast("Reminder settings saved."); break;
   }
 });
@@ -1635,8 +1647,9 @@ document.addEventListener("change", async event => {
   const target = event.target;
   if (target.matches("#gemini-model")) {
     state.settings.geminiModel = target.value.trim();
+    markSettingsChanged(state, "geminiModel");
     geminiTestResult = null;
-    persist({ touch: false });
+    persist();
     renderGeminiStatus();
     return;
   }
@@ -1795,12 +1808,14 @@ document.addEventListener("submit", async event => {
   }
   if (form.id === "profile-form") {
     state.settings.name = data.name.trim(); state.settings.registration = data.registration.trim();
+    markSettingsChanged(state, "name"); markSettingsChanged(state, "registration");
     persist(); toast("Profile saved."); render();
   }
   if (form.id === "appearance-form") {
     state.settings.theme = data.theme;
     state.settings.accent = ["#3157D5","#6557C8","#239E9A","#D94B55"].includes(data.accent.toUpperCase())
       ? data.accent.toUpperCase() : defaults.settings.accent;
+    markSettingsChanged(state, "theme"); markSettingsChanged(state, "accent");
     persist(); render(); toast("Appearance updated.");
   }
   if (form.id === "schedule-form") {
@@ -1817,6 +1832,9 @@ document.addEventListener("submit", async event => {
       startDate: data.startDate, deadline: data.deadline, extensionStart: data.extensionStart,
       extensionEnd: data.extensionEnd, allocation: Math.max(1, Math.min(365, Number(data.allocation)))
     });
+    for (const key of ["startDate", "deadline", "extensionStart", "extensionEnd", "allocation"]) {
+      markSettingsChanged(state, key);
+    }
     persist(); toast("Research schedule updated."); render();
   }
   if (form.id === "shortcuts-form") {
@@ -1830,6 +1848,7 @@ document.addEventListener("submit", async event => {
       }
       state.settings[key] = valid;
     }
+    for (const key of ["qwenUrl", "chatgptUrl", "geminiUrl"]) markSettingsChanged(state, key);
     persist(); toast("Project conversation links saved."); render();
   }
 });

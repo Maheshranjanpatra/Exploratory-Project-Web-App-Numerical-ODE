@@ -854,10 +854,16 @@ body:has(.completion-dialog[open]) { overflow: hidden; }
   .bottom-nav-item.active .icon { transform: translateY(-1px) scale(1.08); filter: drop-shadow(0 0 4px rgb(255 255 255 / 35%)); }
   .bottom-nav-item.active .bottom-nav-label { width: auto; max-width: 62px; opacity: 1; transform: translateX(0); }
   .bottom-nav-liquid {
-    position: absolute; top: 6px; left: 6px; z-index: 1; width: calc((100% - 12px) / 4); height: 52px;
+    position: absolute; top: 6px; left: 6px; z-index: 1; width: calc((100% - 12px) / 4); height: 52px; overflow:hidden;
     border-radius: 18px; background: linear-gradient(135deg, var(--accent), var(--accent-deep)); box-shadow: 0 7px 18px color-mix(in oklch, var(--accent) 26%, transparent);
     transform: translateX(var(--liquid-x,0)); transition: transform 480ms cubic-bezier(.2,.9,.25,1);
   }
+  .bottom-nav-liquid-fill { position:absolute; left:0; right:0; bottom:0; height:0; overflow:hidden; background:linear-gradient(0deg,var(--accent-deep),var(--accent)); transition:height 600ms cubic-bezier(.2,.9,.25,1); }
+  .bottom-nav-liquid.fill-liquid .bottom-nav-liquid-fill { height:100%; }
+  .bottom-nav-liquid.reset-fill .bottom-nav-liquid-fill { height:0; transition:none; }
+  .bottom-nav-wave { position:absolute; top:-10px; left:-35%; width:170%; height:18px; fill:color-mix(in oklch,var(--accent) 72%,white); opacity:.92; }
+  .bottom-nav-liquid.fill-liquid .bottom-nav-wave { animation:bottom-wave 600ms ease-out both; }
+  @keyframes bottom-wave { from { transform:translateX(-18%) translateY(2px) scaleY(.7); } to { transform:translateX(18%) translateY(0) scaleY(1); } }
   .bottom-nav.no-active .bottom-nav-liquid { opacity:0; visibility:hidden; }
   .bottom-nav-liquid::before { position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(circle at 30% 30%, rgb(255 255 255 / 22%), transparent 45%), linear-gradient(110deg, transparent 20%, rgb(255 255 255 / 13%) 48%, transparent 72%); content: ""; }
   .page-content { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
@@ -881,4 +887,6 @@ body:has(.completion-dialog[open]) { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   .bottom-nav-liquid, .bottom-nav-label, .bottom-nav-item .icon { transition-duration: .01ms !important; }
+  .bottom-nav-liquid-fill { height:100% !important; transition:none !important; }
+  .bottom-nav-wave { animation:none !important; }
 }

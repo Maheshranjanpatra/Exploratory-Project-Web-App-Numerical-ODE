@@ -55,6 +55,14 @@ export function isPrivateAddress(address) {
     parts[0] === 0;
 }
 
+export function lookupWithAddress(address) {
+  return function lookup(hostname, options, callback) {
+    const family = address.includes(":") ? 6 : 4;
+    if (options.all) return callback(null, [{ address, family }]);
+    callback(null, address, family);
+  };
+}
+
 async function validatePublicUrl(rawUrl) {
   let url;
   try {
@@ -62,6 +70,7 @@ async function validatePublicUrl(rawUrl) {
   } catch {
     throw Object.assign(new Error("Enter a valid absolute URL."), { status: 400, code: "INVALID_URL" });
   }
+
   if (!["http:", "https:"].includes(url.protocol)) {
     throw Object.assign(new Error("Only HTTP and HTTPS resource URLs are supported."), { status: 400, code: "UNSUPPORTED_SCHEME" });
   }
@@ -96,11 +105,7 @@ async function fetchSafely(rawUrl, sharedDeadline) {
       const address = currentResult.addresses.find(item => !isPrivateAddress(item.address))?.address;
       dispatcher = new Agent({
         connect: {
-          lookup(hostname, options, callback) {
-            const family = address.includes(":") ? 6 : 4;
-            if (options.all) return callback(null, [{ address, family }]);
-            callback(null, address, family);
-          }
+          lookup: lookupWithAddress(address)
         }
       });
       response = await undiciFetch(current.toString(), {

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { Agent, fetch as undiciFetch } from "undici";
-import handler, { RESOURCE_RESPONSE_JSON_SCHEMA } from "./gemini.js";
+import handler, { lookupWithAddress, RESOURCE_RESPONSE_JSON_SCHEMA } from "./gemini.js";
 
 function invoke({ method = "POST", body = {} } = {}) {
   const response = {
@@ -62,13 +62,9 @@ test("real undici Agent lookup supports options.all with a local server", async 
   });
   try {
     const address = "127.0.0.1";
-    const family = 4;
     const dispatcher = new Agent({
       connect: {
-        lookup(hostname, options, callback) {
-          if (options.all) return callback(null, [{ address, family }]);
-          callback(null, address, family);
-        }
+        lookup: lookupWithAddress(address)
       }
     });
     const response = await undiciFetch(`http://127.0.0.1:${server.address().port}/`, {

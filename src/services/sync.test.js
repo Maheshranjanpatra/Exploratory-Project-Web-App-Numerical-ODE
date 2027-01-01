@@ -6,6 +6,7 @@ import {
   touchSyncState,
   markDeleted,
   buildSyncEnvelope,
+  buildDriveSummary,
   mergeSyncStates
 } from "./sync.js";
 
@@ -165,4 +166,142 @@ test("builds a full-state envelope preserving every application collection", () 
   assert.deepEqual(envelope.state.completions, state.completions);
   assert.deepEqual(envelope.state.completionHistory, state.completionHistory);
   assert.deepEqual(envelope.state.taskEvents, state.taskEvents);
+  assert.deepEqual(Object.keys(envelope.state).sort(), Object.keys(state).sort());
+});
+
+test("new device remote settings, tasks, active milestone and timer win", () => {
+  const local = {
+    revision: 1,
+    updatedAt: "2027-01-05T00:00:00.000Z",
+    sync: { lastSuccessfulSync: null, fileId: null, connected: false, deleted: {}, deviceId: "local" },
+    settingsChangedAt: {},
+    settings: { name: "", registration: "", theme: "light" },
+    tasks: { task1: false },
+    taskEvents: [],
+    completionHistory: [],
+    completions: {},
+    diary: [{ id: "local-diary", updatedAt: "2027-01-05T00:00:00.000Z" }],
+    resources: [],
+    timeEntries: [],
+    activeMilestone: "m1",
+    timer: { running: false, startedAt: null, accumulatedMs: 0 }
+  };
+  const remote = {
+    format: "my-project-sync",
+    revision: 5,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    state: {
+      ...structuredClone(local),
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      sync: { lastSuccessfulSync: "2027-01-01T00:00:00.000Z", fileId: "remote-file", connected: true, deleted: {}, deviceId: "remote" },
+      settings: { name: "Saved Name", registration: "Saved Registration", theme: "dark" },
+      tasks: { task1: true },
+      taskEvents: [{ taskId: "task1", completed: true, at: "2027-01-01T00:00:00.000Z" }],
+      activeMilestone: "m2",
+      timer: { running: true, startedAt: 123, accumulatedMs: 45 },
+      diary: [{ id: "remote-diary", updatedAt: "2027-01-01T00:00:00.000Z" }]
+    }
+  };
+  const merged = mergeSyncStates(local, remote);
+  assert.equal(merged.settings.name, "Saved Name");
+  assert.equal(merged.settings.registration, "Saved Registration");
+  assert.equal(merged.settings.theme, "dark");
+  assert.equal(merged.tasks.task1, true);
+  assert.equal(merged.activeMilestone, "m2");
+  assert.equal(merged.timer.running, true);
+  assert.deepEqual(merged.diary.map(entry => entry.id).sort(), ["local-diary", "remote-diary"]);
+});
+
+test("cleared device remote settings win without replacing local research data", () => {
+  const local = {
+    revision: 0,
+    updatedAt: "2027-01-05T00:00:00.000Z",
+    sync: { lastSuccessfulSync: null, fileId: null, connected: false, deleted: {}, deviceId: "local" },
+    settingsChangedAt: {},
+    settings: { name: "", registration: "", theme: "light" },
+    tasks: {}, taskEvents: [], completionHistory: [], completions: {},
+    diary: [], resources: [], timeEntries: [], activeMilestone: "m1",
+    timer: { running: false, startedAt: null, accumulatedMs: 0 }
+  };
+  const remote = {
+    format: "my-project-sync",
+    revision: 2,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    state: {
+      ...structuredClone(local),
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      sync: { lastSuccessfulSync: "2027-01-01T00:00:00.000Z", fileId: "remote-file", connected: true, deleted: {}, deviceId: "remote" },
+      settings: { name: "Remote Name", registration: "Remote Registration", theme: "dark" },
+      diary: [{ id: "remote-diary", updatedAt: "2027-01-01T00:00:00.000Z" }]
+    }
+  };
+  const merged = mergeSyncStates(local, remote);
+  assert.equal(merged.settings.name, "Remote Name");
+  assert.equal(merged.settings.registration, "Remote Registration");
+  assert.equal(merged.diary[0].id, "remote-diary");
+});
+
+test("synced devices merge different settings edits by field timestamp", () => {
+  const local = {
+    revision: 2,
+    updatedAt: "2027-01-04T00:00:00.000Z",
+    sync: { lastSuccessfulSync: "2027-01-01T00:00:00.000Z", fileId: "local-file", connected: true, deleted: {}, deviceId: "local" },
+    settingsChangedAt: {
+      name: "2027-01-04T00:00:00.000Z",
+      theme: "2027-01-04T00:00:00.000Z",
+      accent: "2027-01-02T00:00:00.000Z"
+    },
+    settings: { name: "Local Name", registration: "", theme: "light", accent: "#3157D5" },
+    tasks: {}, taskEvents: [], completionHistory: [], completions: {},
+    diary: [], resources: [], timeEntries: [], activeMilestone: "m1",
+    timer: { running: false, startedAt: null, accumulatedMs: 0 }
+  };
+  const remote = {
+    format: "my-project-sync",
+    revision: 3,
+    updatedAt: "2027-01-03T00:00:00.000Z",
+    state: {
+      ...structuredClone(local),
+      updatedAt: "2027-01-03T00:00:00.000Z",
+      sync: { lastSuccessfulSync: "2027-01-01T00:00:00.000Z", fileId: "remote-file", connected: true, deleted: {}, deviceId: "remote" },
+      settingsChangedAt: {
+        registration: "2027-01-03T00:00:00.000Z",
+        accent: "2027-01-03T00:00:00.000Z"
+      },
+      settings: { name: "Remote Name", registration: "Remote Registration", theme: "dark", accent: "#D94B55" }
+    }
+  };
+  const merged = mergeSyncStates(local, remote);
+  assert.equal(merged.settings.name, "Local Name");
+  assert.equal(merged.settings.registration, "Remote Registration");
+  assert.equal(merged.settings.theme, "light");
+  assert.equal(merged.settings.accent, "#D94B55");
+});
+
+test("drive summary contains readable complete application data", () => {
+  const roadmap = [{
+    id: "m1", title: "Milestone", subtasks: [{ id: "s1", title: "Subtask", tasks: [{ id: "m1-s1-t1", label: "Task" }] }]
+  }];
+  const tasks = [{ id: "m1-s1-t1", label: "Task", milestoneId: "m1", subtaskId: "s1" }];
+  const state = {
+    settings: { name: "Name", registration: "Reg", theme: "dark", accent: "#3157D5", startDate: "2027-01-01", deadline: "2027-03-31", extensionStart: "2027-04-01", extensionEnd: "2027-04-07", allocation: 14, reminderEnabled: true, reminderTime: "18:00", sidebarCollapsed: true, geminiModel: "gemini-helium", qwenUrl: "https://qwen", chatgptUrl: "https://chat", geminiUrl: "https://gemini" },
+    tasks: { "m1-s1-t1": true },
+    taskEvents: [{ taskId: "m1-s1-t1", completed: true, at: "2027-01-02T00:00:00.000Z" }],
+    completions: {},
+    completionHistory: [],
+    diary: [{ id: "diary", studied: "all" }],
+    resources: [{ id: "resource", title: "all", notes: "all" }],
+    timeEntries: [{ id: "time", minutes: 30 }],
+    timer: { running: false, startedAt: null, accumulatedMs: 0 }
+  };
+  const summary = buildDriveSummary(state, roadmap, tasks);
+  assert.equal(summary.profile.name, "Name");
+  assert.equal(summary.appearance.accentName, "Cobalt");
+  assert.equal(summary.settings.geminiModel, "gemini-helium");
+  assert.equal(summary.tasks[0].completed, true);
+  assert.equal(summary.tasks[0].completedAt, "2027-01-02T00:00:00.000Z");
+  assert.deepEqual(summary.diary, state.diary);
+  assert.deepEqual(summary.resources, state.resources);
+  assert.deepEqual(summary.timeEntries, state.timeEntries);
+  assert.deepEqual(summary.timer, state.timer);
 });
