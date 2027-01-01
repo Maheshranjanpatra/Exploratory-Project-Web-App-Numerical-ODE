@@ -41,11 +41,7 @@ export default async function handler(request, res) {
       model,
       signal: controller.signal,
       contents: [{ role: "user", parts: [{ text: "Reply with exactly OK." }] }],
-      generationConfig: {
-        temperature: 0,
-        maxOutputTokens: 128,
-        thinkingConfig: { thinkingBudget: 0 }
-      }
+      generationConfig: { maxOutputTokens: 1024 }
     });
     const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
     if (!text) {
@@ -53,6 +49,11 @@ export default async function handler(request, res) {
     }
     return response(res, { success: true, model });
   } catch (error) {
+    console.error("Gemini connection error", {
+      status: error.status,
+      code: error.code,
+      message: error.message
+    });
     return response(res, { error: error.message, code: error.code || "GEMINI_PROVIDER_ERROR" }, error.status || 502);
   } finally {
     clearTimeout(timeout);

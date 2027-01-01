@@ -154,6 +154,11 @@ function countUp(node, target, duration = 650) {
 function playDashboardEntrance() {
   if (dashboardEntrancePlayed) return;
   dashboardEntrancePlayed = true;
+  document.querySelectorAll("[data-count-up]").forEach(node => node.textContent = "0");
+  document.querySelectorAll("[data-fill]").forEach(node => {
+    if (node.classList.contains("circle-progress")) node.style.setProperty("--progress", "0");
+    else node.style.width = "0";
+  });
   document.querySelectorAll("[data-count-up]").forEach(node =>
     countUp(node, Number(node.dataset.countUp))
   );
@@ -365,20 +370,24 @@ async function removeGoogleDriveConnection() {
 const icon = (name, className = "") =>
   `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
 let researchLogoSequence = 0;
+let logoDrawStarted = false;
+let researchLogoMarkup = "";
 const researchLogo = () => {
+  if (logoDrawStarted) return researchLogoMarkup.replace('class="brand-mark"', 'class="brand-mark logo-drawn"');
+  logoDrawStarted = true;
   const id = `research-logo-${++researchLogoSequence}`;
-  return `<svg class="brand-mark" viewBox="0 0 400 400" fill="none" aria-hidden="true">
+  researchLogoMarkup = `<svg class="brand-mark" viewBox="0 0 400 400" fill="none" aria-hidden="true">
     <defs>
       <linearGradient id="${id}-frame" x1="52" y1="42" x2="351" y2="360" gradientUnits="userSpaceOnUse">
-        <stop stop-color="color-mix(in oklch, var(--accent) 35%, #101827)"/>
-        <stop offset=".52" stop-color="#192337"/><stop offset="1" stop-color="#121a2b"/>
+        <stop style="stop-color:color-mix(in oklch,var(--accent) 35%,#101827)"/>
+        <stop offset=".52" style="stop-color:#192337"/><stop offset="1" style="stop-color:#121a2b"/>
       </linearGradient>
       <linearGradient id="${id}-mark" x1="96" y1="120" x2="306" y2="284" gradientUnits="userSpaceOnUse">
-        <stop stop-color="var(--accent-ink)"/><stop offset=".35" stop-color="var(--accent)"/>
-        <stop offset=".68" stop-color="var(--indigo)"/><stop offset="1" stop-color="var(--violet)"/>
+        <stop style="stop-color:var(--accent-ink)"/><stop offset=".35" style="stop-color:var(--accent)"/>
+        <stop offset=".68" style="stop-color:var(--indigo)"/><stop offset="1" style="stop-color:var(--violet)"/>
       </linearGradient>
       <radialGradient id="${id}-aura" cx="0" cy="0" r="1" gradientTransform="matrix(0 193 -193 0 200 198)" gradientUnits="userSpaceOnUse">
-        <stop stop-color="var(--accent)" stop-opacity=".24"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/>
+        <stop style="stop-color:var(--accent)" stop-opacity=".24"/><stop offset="1" style="stop-color:var(--accent)" stop-opacity="0"/>
       </radialGradient>
       <filter id="${id}-glow" x="48" y="71" width="304" height="270" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
         <feGaussianBlur stdDeviation="9"/>
@@ -397,6 +406,7 @@ const researchLogo = () => {
     </g>
     <rect x="18.75" y="18.75" width="362.5" height="362.5" rx="91.25" stroke="#8ba7df" stroke-opacity=".42" stroke-width="1.5"/>
   </svg>`;
+  return researchLogoMarkup;
 };
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -485,6 +495,19 @@ function dayMessage() {
 const toastQueue = [];
 let visibleToastCount = 0;
 let toastSequence = 0;
+const toastInstances = new Set();
+let toastVisibilityBound = false;
+
+function bindToastVisibility() {
+  if (toastVisibilityBound) return;
+  toastVisibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    for (const instance of toastInstances) {
+      if (document.hidden) instance.pause();
+      else instance.resume();
+    }
+  });
+}
 
 function toast(message, type = "success", recovery = null) {
   const allowedTypes = new Set(["success", "error", "info", "warning", "celebration", "loading"]);
@@ -522,16 +545,20 @@ function toast(message, type = "success", recovery = null) {
       success: "SUCCESS", error: "ERROR", info: "INFORMATION",
       warning: "WARNING", celebration: "CELEBRATION", loading: "WORKING"
     };
-    const iconMap = {
-      success: "check", error: "error", info: "check",
-      warning: "error", celebration: "check", loading: "clock"
+    const toastIconSvg = {
+      success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.7 2.7L16.5 9"/></svg>',
+      error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>',
+      info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>',
+      warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>',
+      celebration: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.1 5.1L20 10l-4.5 3.8L16.8 20 12 16.8 7.2 20l1.3-6.2L4 10l5.9-1.9L12 3Z"/></svg>',
+      loading: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 1-8.2 5.2"/><path d="M3 3v5h5"/></svg>'
     };
     const node = document.createElement("div");
     node.className = `toast toast-${currentEntry.type}`;
     node.dataset.toastId = String(currentEntry.id);
     node.setAttribute("role", currentEntry.type === "error" ? "alert" : "status");
     node.tabIndex = -1;
-    node.innerHTML = `<span class="toast-icon">${icon(iconMap[currentEntry.type])}</span><div class="toast-copy"><b class="toast-title">${titleMap[currentEntry.type]}</b><span class="toast-message">${esc(currentEntry.message)}</span>${currentEntry.recovery ? `<button class="toast-action" type="button">${esc(currentEntry.recovery.label)}</button>` : ""}</div><button class="toast-dismiss" type="button" aria-label="Dismiss notification">${icon("close")}</button><span class="toast-countdown" aria-hidden="true"></span>`;
+    node.innerHTML = `<span class="toast-icon">${toastIconSvg[currentEntry.type]}</span><div class="toast-copy"><b class="toast-title">${titleMap[currentEntry.type]}</b><span class="toast-message">${esc(currentEntry.message)}</span>${currentEntry.recovery ? `<button class="toast-action" type="button">${esc(currentEntry.recovery.label)}</button>` : ""}</div><button class="toast-dismiss" type="button" aria-label="Dismiss notification">${icon("close")}</button><span class="toast-countdown" aria-hidden="true"></span>`;
     stack.append(node);
     visibleToastCount += 1;
     const durationMap = { success: 4000, info: 4000, warning: 6000, error: 8000, celebration: 4000 };
@@ -542,6 +569,7 @@ function toast(message, type = "success", recovery = null) {
     let paused = false;
     let dismissed = false;
     let touchStartY = null;
+    let instance;
     const countdown = node.querySelector(".toast-countdown");
     const updateCountdown = () => {
       if (countdown) countdown.style.transform = `scaleX(${duration ? Math.max(0, remaining / duration) : 0})`;
@@ -556,6 +584,7 @@ function toast(message, type = "success", recovery = null) {
       clearTimer();
       node.classList.add("toast-out");
       setTimeout(() => {
+        toastInstances.delete(instance);
         node.remove();
         visibleToastCount -= 1;
         const queued = toastQueue.shift();
@@ -592,7 +621,7 @@ function toast(message, type = "success", recovery = null) {
       node.className = `toast toast-${nextType}`;
       node.querySelector(".toast-title").textContent = titleMap[nextType];
       node.querySelector(".toast-message").textContent = nextMessage;
-      node.querySelector(".toast-icon").innerHTML = icon(iconMap[nextType]);
+      node.querySelector(".toast-icon").innerHTML = toastIconSvg[nextType];
       duration = durationMap[nextType] || 0;
       remaining = duration;
       paused = false;
@@ -616,10 +645,6 @@ function toast(message, type = "success", recovery = null) {
       touchStartY = null;
       resume();
     });
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) pause();
-      else resume();
-    });
     node.querySelector(".toast-dismiss")?.addEventListener("click", dismiss);
     node.querySelector(".toast-action")?.addEventListener("click", () => {
       dismiss();
@@ -637,6 +662,9 @@ function toast(message, type = "success", recovery = null) {
     if (currentEntry.pendingUpdate?.type === "error") handle.error(currentEntry.pendingUpdate.message);
     if (currentEntry.pendingUpdate?.type === "dismiss") handle.dismiss();
     currentEntry.pendingUpdate = null;
+    instance = { pause, resume };
+    toastInstances.add(instance);
+    bindToastVisibility();
     return handle;
   };
   const showEntry = queued => {
@@ -716,7 +744,7 @@ function pageHeader(title, subtitle, action = "") {
 }
 
 function progressBar(value, label = "Progress", animate = false) {
-  return `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="100"><span data-fill="${value}%" style="width:${animate ? 0 : value}%"></span></div>`;
+  return `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="100"><span data-fill="${value}%" style="width:${value}%"></span></div>`;
 }
 
 function renderDeadlineBanner() {
@@ -757,7 +785,7 @@ function renderDashboard() {
     "Never synced";
   return `${pageHeader("Your research, in focus", "Accuracy, Stability and Efficiency of Numerical ODE Solvers: A Computational and Analytical Study.", `<div class="sync-header"><button class="button ${state.sync?.syncing ? "button-secondary" : "button-primary"}" data-action="sync-now" ${state.sync?.syncing ? "disabled" : ""}>${icon("reports")} ${state.sync?.syncing ? "Syncing..." : "Sync now"}</button><small>${esc(syncLabel)}</small></div>`)}
     <div class="dashboard-grid">
-      <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" data-fill="${overall}%" style="--progress:0"><b data-count-up="${overall}" class="dashboard-count">0</b></span></div><div class="progress-meta"><b data-count-up="${count}" class="dashboard-count">0</b><span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress", true)}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
+      <article class="card progress-card"><div class="card-top"><div><p class="eyebrow">OVERALL RESEARCH</p><h2>Progress at a glance</h2></div><span class="circle-progress" data-fill="${overall}%" style="--progress:${overall}%"><b data-count-up="${overall}" class="dashboard-count">${overall}</b>%</span></div><div class="progress-meta"><b data-count-up="${count}" class="dashboard-count">${count}</b> completed<span>${TASKS.length - count} tasks remaining</span></div>${progressBar(overall, "Overall research progress", true)}<div class="small-stat-row"><span>Across six research milestones</span><strong>${TASKS.length} tasks</strong></div></article>
       <article class="card current-card"><div class="card-top"><div><p class="eyebrow">CURRENT MILESTONE · ${current.order} OF 6</p><h2>${esc(current.title)}</h2></div><span class="status-pill">${esc(scheduleStatus(current))}</span></div><p class="muted">${esc(current.objective)}</p><div class="progress-meta"><b>${doneCount(items)} / ${items.length} tasks</b><span>${pct(doneCount(items), items.length)}%</span></div>${progressBar(pct(doneCount(items), items.length), "Current milestone progress", true)}<div class="current-facts"><span>${icon("calendar")} ${plan.allocation} allocated days</span><span>${icon("clock")} ${daysUntil(plan.start) > 0 ? `Starts ${dateLabel(dayKey(plan.start))}` : daysLeft > 0 ? `${daysLeft} days left` : "Allocation elapsed"}</span></div><button class="text-button" data-page="tasks">Continue this milestone ${icon("arrow")}</button></article>
       <article class="card journey-card"><div class="card-top"><div><p class="eyebrow">RESEARCH JOURNEY</p><h2>Six milestones, one study</h2></div><button class="text-button" data-page="milestones">View roadmap ${icon("arrow")}</button></div><div class="journey">${ROADMAP.map((item, index) => {
         const completed = Boolean(state.completions[item.id]?.completedAt && allDone(item));

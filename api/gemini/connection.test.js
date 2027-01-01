@@ -30,12 +30,14 @@ test("connection test makes a real-shaped request and never returns its API key"
   const previousKey = process.env.GEMINI_API_KEY;
   const previousFetch = globalThis.fetch;
   process.env.GEMINI_API_KEY = "server-test-secret";
+  let requestedModel = "";
   globalThis.fetch = async (url, options) => {
-    assert.match(url, /gemini-helium:generateContent/);
+    assert.match(url, new RegExp(`${requestedModel}:generateContent`));
     assert.equal(options.headers["x-goog-api-key"], "server-test-secret");
     const body = JSON.parse(options.body);
-    assert.equal(body.generationConfig.maxOutputTokens, 128);
-    assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+    assert.equal(body.generationConfig.maxOutputTokens, 1024);
+    assert.equal(body.generationConfig.temperature, undefined);
+    assert.equal(body.generationConfig.thinkingConfig, undefined);
     return new Response(JSON.stringify({
       candidates: [{ content: { parts: [{ text: "OK" }] } }]
     }), { status: 200 });
@@ -45,11 +47,14 @@ test("connection test makes a real-shaped request and never returns its API key"
     else process.env.GEMINI_API_KEY = previousKey;
     globalThis.fetch = previousFetch;
   });
-  const response = await invoke({ model: "gemini-helium" });
-  const result = await response.json();
-  assert.equal(response.statusCode, 200);
-  assert.deepEqual(result, { success: true, model: "gemini-helium" });
-  assert.equal(JSON.stringify(result).includes("server-test-secret"), false);
+  for (const model of ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]) {
+    requestedModel = model;
+    const response = await invoke({ model });
+    const result = await response.json();
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(result, { success: true, model });
+    assert.equal(JSON.stringify(result).includes("server-test-secret"), false);
+  }
 });
 
 test("connection test rejects missing and invalid model IDs before calling Gemini", async t => {

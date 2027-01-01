@@ -34,7 +34,19 @@ export function classifyGeminiProviderError(status, payload = {}) {
       (message.includes("model") || providerCode === "MODEL_PERMISSION_DENIED")) {
     return { status: 502, code: "GEMINI_MODEL_UNAVAILABLE", error: "The selected Gemini model is unavailable for this API key or region." };
   }
-  return { status: 502, code: "GEMINI_PROVIDER_ERROR", error: "Gemini rejected the request. Check model access and API configuration." };
+  if (status === 500 || status === 503) {
+    return { status: 503, code: "GEMINI_BUSY", error: "Gemini is busy, try again." };
+  }
+  return { status: 502, code: "GEMINI_PROVIDER_ERROR", error: "Gemini rejected the request." };
+}
+
+function sanitiseProviderDetail(message) {
+  return String(message || "")
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]")
+    .replace(/Bearer\s+[^\s]+/gi, "Bearer [redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
 }
 
 export async function generateGeminiContent({ apiKey, model, contents, generationConfig, signal, fetchImpl = fetch }) {
@@ -62,8 +74,24 @@ export async function generateGeminiContent({ apiKey, model, contents, generatio
     payload = {};
   }
   if (!response.ok) {
+    const providerStatus = payload.error?.status || payload.error?.details?.[0]?.reason || "";
+    const providerMessage = String(payload.error?.message || "");
+    console.error("Gemini provider error", {
+      httpStatus: response.status,
+      errorStatus: providerStatus,
+      errorMessage: providerMessage
+    });
     const classified = classifyGeminiProviderError(response.status, payload);
-    throw Object.assign(new Error(classified.error), { status: classified.status, code: classified.code });
+    const detail = sanitiseProviderDetail(providerMessage);
+    const message = classified.code === "GEMINI_PROVIDER_ERROR" && detail
+      ? `${classified.error} ${detail}`
+      : classified.error;
+    throw Object.assign(new Error(message), {
+      status: classified.status,
+      code: classified.code,
+      providerStatus,
+      providerMessage: detail
+    });
   }
   return payload;
 }
